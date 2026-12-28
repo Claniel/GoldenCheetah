@@ -961,8 +961,8 @@ of this one. Mark is asked at each milestone. Before stopping, everything is com
 >
 > - **Where we are:** M0 to M7 are signed off and squashed, M7 as a commit for each chart (11.2). See 11.4.
 > - **Now:** M8, LTM (4.5, and the table in 11.3). The proof of the values and their speed is done (11.4, M8): `Charts/LTMConvert` makes a User Chart of any LTM chart, and the part `ltm` of the tests compares each curve with LTM.
->   Left to do: what is drawn on top (trend lines, labels on the highest few points, markers of seasons, events and today), "Add metric", and using the converter: LTM windows, those of a
->   layout and the presets of the sidebar still open as LTM. The charts of the sidebar are converted when they are opened, and averages of a measure leave out days without one (all decided, 11.4). A commit for each part (11.2).
+>   Left to do: what is drawn on top (trend lines, labels on the highest few points, markers of seasons, events and today), "Add metric", and the list of charts in the sidebar, which
+>   are still edited as LTM. Saved LTM windows open as User Charts. The charts of the sidebar are converted when they are opened, and averages of a measure leave out days without one (all decided, 11.4). A commit for each part (11.2).
 >   **Planned activities (V71, A22) are done**, see 11.4, and so are V14, V77, V78, S32 and T32. So are A21 and T5. Next are the others that the review left for M8: T33 and T34.
 >   **M8 is reviewed, fixed and reviewed again before it is squashed**, and is built by the ten rules in 11.2, *Review, fix, review*.
 >   Start with `Charts/ChartKinds.cpp`, where the kinds of chart are, `Charts/RetiredCharts.h`, which converts saved ones, and `Core/FormulaParameters.h`.
@@ -2125,8 +2125,11 @@ A formula takes about 2 us for each activity, and what LTM has around one takes 
 - Sticks are bars, and the symbols that a User Chart does not have are circles. Where some bars were stacked, all are.
 - `trend(date, ...)` for a range with both ends no longer goes through the activities, which it did not need.
 - Different: a linear trend and an average are of all there is, where LTM left out the last (its count was the place of the last one), so they move. The moving average is not a period late. A mark whose value would be over another of the same curve has none. "Date" is in the legend, as in any User Chart, with that under the pointer.
-- No chart in the repository has a quadratic trend, outliers, smoothing, a hidden curve or events. A baseline is only set for lines, where it does nothing.
-- Left to do: smoothing, a baseline for bars, zone shading, and seasons, events and today.
+- **Seasons, events and today** are lines up the chart (`events` and `today` of a chart, in its layout tab). Four of the charts we ship have events, which is a setting of the window and not in `LTMSettings`. They are not there when comparing. Leaving out zeros no longer leaves out their dates, so the axis goes to the end of the range.
+- **Saved LTM windows open as User Charts**: `RetiredLTM`, which a Performance Manager is too. One that followed the list in the sidebar still does (`preset` of a chart). What could not be converted is said in the notes of the chart.
+- The dialog for a chart in the sidebar's list is still LTM, and so is `charts.xml`. Part 19 needs that list to be of User Charts.
+- No chart in the repository has a quadratic trend, outliers, smoothing or a hidden curve, and none is shown with zones shaded, as a table or as a stack of plots. A baseline is only set for lines, where it does nothing.
+- Left to do: smoothing, a baseline for bars, zone shading, the data table, and the shading of bars that LTM had.
 
 #### What a formula gets its values from
 

@@ -17,6 +17,8 @@
  */
 
 #include "UserChart.h"
+#include "LTMConvert.h"
+#include "Seasons.h"
 #include "ChartKinds.h"
 
 #include "Colors.h"
@@ -582,6 +584,35 @@ UserChart::kind() const
     return any == GenericChart::barred(chartinfo.type) ? chartinfo.type : any ? GC_CHART_BAR : GC_CHART_LINE;
 }
 
+// where seasons start, the events in them, and today
+void
+UserChart::addLines(const DateRange &range, bool bars)
+{
+    if (!chartinfo.events && !chartinfo.today) return;
+    const QDate epoch(1900,1,1), today = QDate::currentDate();
+    for (const GenericAxisInfo &axis : std::as_const(axisinfo)) {
+        if (axis.orientation != Qt::Horizontal || axis.type != GenericAxisInfo::DATERANGE) continue;
+
+        // bars have a place for each period, which starts on one of these
+        QVector<double> starts;
+        for (const GenericSeriesInfo &series : std::as_const(seriesinfo)) if (series.xname == axis.name) { starts = series.xseries; break; }
+        if (starts.isEmpty()) return;
+        const auto add = [&](const QDate &date, const QString &text, Qt::PenStyle style, const QColor &color) {
+            if (!date.isValid() || (range.from.isValid() && date < range.from) || (range.to.isValid() && date > range.to)) return;
+            double at = epoch.daysTo(date);
+            if (bars) at = std::upper_bound(starts.constBegin(), starts.constEnd(), at) - starts.constBegin() - 1;
+            if (at >= 0) chart->addLine({ axis.name, at, text, style, color });
+        };
+        if (chartinfo.events) for (const Season &season : std::as_const(context->athlete->seasons->seasons)) {
+            if (season.getType() != Season::temporary && season.getName() != range.name) add(season.getStart(), season.getName(), Qt::DashLine, QColor());
+            for (const SeasonEvent &event : season.events) add(event.date, event.name, Qt::SolidLine, Qt::red);
+        }
+        // when there is something after it
+        if (chartinfo.today && (!range.to.isValid() ? starts.last() : epoch.daysTo(range.to)) > epoch.daysTo(today)) add(today, tr("Today"), Qt::DotLine, Qt::red);
+        return;
+    }
+}
+
 // one ride, or one range of dates
 void
 UserChart::draw(const Subject &subject)
@@ -602,6 +633,8 @@ UserChart::draw(const Subject &subject)
         all << add;
     }
 
+    if (rangemode) addLines(subject.range, GenericChart::barred(kind()));
+
     // data now generated so can add curves
     const QHash<QString, QStringList> places = lineUp(all);
     foreach (const GenericSeriesInfo &series, all) chart->addCurve(series);
@@ -612,6 +645,15 @@ UserChart::draw(const Subject &subject)
         if (axis.fixed) {
             min = axis.min();
             max = axis.max() > min ? axis.max() : -1; // or it fits the data
+        } else if (rangemode && axis.type == GenericAxisInfo::DATERANGE && axis.orientation == Qt::Horizontal) {
+            // leaving out zeros does not leave out their dates
+            for (const GenericSeriesInfo &series : std::as_const(seriesinfo)) {
+                if (series.xname != axis.name || !series.skipzeros || series.xseries.isEmpty()) continue;
+                const auto [low, high] = std::minmax_element(series.xseries.constBegin(), series.xseries.constEnd());
+                if (*low == *high) continue;
+                min = min == -1 ? *low : qMin(min, *low);
+                max = qMax(max, *high);
+            }
         }
 
         // force plot marker color for x-axis, helps to refresh after
@@ -1053,6 +1095,9 @@ UserChart::write(const GenericChartInfo &chartinfo, const QList<GenericSeriesInf
     if (chartinfo.values.count()) out << "\"values\": " << valuesToJson(chartinfo.values) << ",\n";
     if (chartinfo.filter != "") out << "\"filter\": \"" << Utils::jsonprotect2(chartinfo.filter) << "\",\n";
     if (chartinfo.pagefilter) out << "\"pagefilter\": true,\n";
+    if (chartinfo.preset) out << "\"preset\": true,\n";
+    if (chartinfo.events) out << "\"events\": true,\n";
+    if (chartinfo.today) out << "\"today\": true,\n";
     if (chartinfo.dates.mode != DateSetting::Selected) out << "\"dates\": " << datesToJson(chartinfo.dates) << ",\n";
     out << "\"scale\": "         << QString("%1").arg(chartinfo.scale); // note no trailing comma
 
@@ -1173,6 +1218,9 @@ UserChart::read(const QString &x, GenericChartInfo &chartinfo, QList<GenericSeri
     chartinfo.dates = datesFromJson(obj["dates"].toObject());
     chartinfo.filter = Utils::jsonunprotect2(obj["filter"].toString());
     chartinfo.pagefilter = obj["pagefilter"].toBool();
+    chartinfo.preset = obj["preset"].toBool();
+    chartinfo.events = obj["events"].toBool();
+    chartinfo.today = obj["today"].toBool();
 
     // array of series
     seriesinfo.clear();
@@ -1308,6 +1356,28 @@ UserChart::setKind(const QString &id)
     if (empty && kind.id == "") settingsTool_->showFormulas();
     chartConfigChanged();
     emit kindChanged(empty ? QString() : was.name, kind.name);
+}
+
+void
+UserChart::showPreset(int index)
+{
+    if (!chartinfo.preset || index < 0 || index >= context->athlete->presets.count()) return;
+    LTMSettings from = context->athlete->presets.at(index);
+    from.groupBy = LTMConvert::groupBy(chartinfo.values.value("$group", "week").toString());
+
+    // only its curves change
+    GenericChartInfo to;
+    QList<GenericSeriesInfo> series;
+    QList<GenericAxisInfo> axes;
+    const QStringList without = LTMConvert::chart(context, from, to, series, axes);
+    GenericChartInfo now = chartinfo;
+    now.kind = to.kind;
+    now.parameters = to.parameters;
+    now.values = to.values;
+    now.type = to.type;
+    now.title = to.title;
+    now.description = without.join("\n");
+    applySettings(write(now, series, axes));
 }
 
 void
@@ -1526,6 +1596,19 @@ UserChartSettings::UserChartSettings(Context *context, bool rangemode, GenericCh
     intervalrefresh->setChecked(chart.intervalrefresh);
     cf->addRow(" ", intervalrefresh);
 
+    events = new QCheckBox(tr("Show seasons and events"), this);
+    cf->addRow(" ", events);
+    today = new QCheckBox(tr("Show today"), this);
+    cf->addRow(" ", today);
+    preset = new QCheckBox(tr("Show the chart selected in the sidebar"), this);
+    cf->addRow(" ", preset);
+    cf->setRowVisible(preset, rangemode);
+    connect(preset, SIGNAL(toggled(bool)), this, SLOT(updateChartInfo()));
+    cf->setRowVisible(events, rangemode);
+    cf->setRowVisible(today, rangemode);
+    connect(events, SIGNAL(toggled(bool)), this, SLOT(updateChartInfo()));
+    connect(today, SIGNAL(toggled(bool)), this, SLOT(updateChartInfo()));
+
     // a date range of its own
     dates = NULL;
     filter = NULL;
@@ -1661,6 +1744,9 @@ UserChartSettings::refreshChartInfo()
     else orientation->setCurrentIndex(0);
     scale->setValue(1 + ((chartinfo.scale-1)*2)); // 1-5 mapped to 1-7, where scale is 1,1.5,2,2.5,3,3.5,4,4.5,5
     intervalrefresh->setChecked(chartinfo.intervalrefresh);
+    preset->setChecked(chartinfo.preset);
+    events->setChecked(chartinfo.events);
+    today->setChecked(chartinfo.today);
     bgcolor->setColor(QColor(chartinfo.bgcolor));
     if (dates) dates->setSetting(chartinfo.dates);
     if (filter && filter->filter() != chartinfo.filter && !(chartinfo.filter == "" && SearchFilterBox::isNull(filter->filter()))) filter->setFilter(chartinfo.filter);
@@ -1689,6 +1775,9 @@ UserChartSettings::updateChartInfo()
     chartinfo.orientation = orientation->itemData(orientation->currentIndex()).toInt();
     if (scale->value() != int(1 + (chartinfo.scale-1)*2)) chartinfo.scale = 1 + ((scale->value() - 1) * 0.5); // it may be between two of them
     chartinfo.intervalrefresh = intervalrefresh->isChecked();
+    chartinfo.preset = preset->isChecked();
+    chartinfo.events = events->isChecked();
+    chartinfo.today = today->isChecked();
     chartinfo.bgcolor = bgcolor->getColor().name();
 
     // we need to refresh whenever stuff changes....

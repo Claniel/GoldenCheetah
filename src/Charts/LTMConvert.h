@@ -16,6 +16,7 @@ struct LTMConvert
     // the names of the curves that are left out are returned
     static QStringList chart(Context *context, const LTMSettings &from, GenericChartInfo &chart, QList<GenericSeriesInfo> &series, QList<GenericAxisInfo> &axes);
 
+    static int groupBy(const QString &period);
     static QString period(int groupBy); // as a formula has it, of LTM_DAY and so on
 };
 

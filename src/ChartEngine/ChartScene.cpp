@@ -1465,7 +1465,20 @@ void ChartScene::drawMarker(DrawList &list, const MarkerSpec &m) const
         if (!std::isfinite(p)) return;
         list.push_back(Shape { Shape::Line, a->vertical ? QPointF(plot_.left(), p) : QPointF(p, plot_.top()), a->vertical ? QPointF(plot_.right(), p) : QPointF(p, plot_.bottom()),
                                faded(m.color, seen), QColor(), k, dash(m.line, k) });
-        list.push_back(Text { m.label, t.labels, m.color, a->vertical ? QPointF(plot_.left() + 4 * k, p - 4 * k) : QPointF(p + 4 * k, plot_.top() + 4 * k),
+        // below any that it would be over
+        const QFontMetricsF fm(t.labels);
+        double down = 4 * k;
+        if (!a->vertical && !m.label.isEmpty()) {
+            QVector<QRectF> before;
+            for (const MarkerSpec &o : spec_.markers) {
+                if (o.kind != MarkerSpec::Level || o.axis != m.axis || o.label.isEmpty() || !(o.series.isEmpty() || opacity(o.series) > 0)) continue;
+                QRectF r(scale(a->id).map(toScale(*a, o.at)) + 4 * k, 4 * k, fm.horizontalAdvance(o.label), fm.height());
+                while (std::any_of(before.constBegin(), before.constEnd(), [&](const QRectF &b) { return b.intersects(r); })) r.translate(0, fm.height());
+                if (&o == &m) { down = r.top(); break; }
+                before << r;
+            }
+        }
+        list.push_back(Text { m.label, t.labels, m.text.isValid() ? m.text : m.color, a->vertical ? QPointF(plot_.left() + 4 * k, p - 4 * k) : QPointF(p + 4 * k, plot_.top() + down),
                               Qt::AlignLeft | (a->vertical ? Qt::AlignBottom : Qt::AlignTop), 0, seen });
     }
 }

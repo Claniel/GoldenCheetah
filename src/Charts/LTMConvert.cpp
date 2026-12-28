@@ -19,12 +19,15 @@
 
 static QString tr(const char *text) { return QCoreApplication::translate("LTMConvert", text); }
 
-QString
-LTMConvert::period(int groupBy)
+static const QHash<int, QString> &
+periods()
 {
     static const QHash<int, QString> periods { { LTM_DAY, "day" }, { LTM_WEEK, "week" }, { LTM_MONTH, "month" }, { LTM_YEAR, "year" }, { LTM_TOD, "timeofday" }, { LTM_ALL, "all" } };
-    return periods.value(groupBy, "day");
+    return periods;
 }
+
+QString LTMConvert::period(int groupBy) { return periods().value(groupBy, "day"); }
+int LTMConvert::groupBy(const QString &period) { return periods().key(period, LTM_DAY); }
 
 // what a formula calls a metric or a field, or nothing if it can't
 static QString
@@ -241,6 +244,8 @@ LTMConvert::chart(Context *context, const LTMSettings &from, GenericChartInfo &c
     chart.kind = "trend";
     chart.title = from.name;
     chart.pagefilter = true;
+    chart.events = from.events;
+    chart.today = true;
     chart.orientation = Qt::Vertical;
     chart.bgcolor = StandardColor(CTRENDPLOTBACKGROUND).name();
     chart.legendpos = from.legend ? ChartEngine::ChartSpec::Bottom : ChartEngine::ChartSpec::Nowhere;

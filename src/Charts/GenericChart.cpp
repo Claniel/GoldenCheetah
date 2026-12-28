@@ -132,6 +132,7 @@ GenericChart::initialiseChart(QString title, int type, bool animate, int legendp
     // store info as its passed to us
     newSeries.clear();
     newAxes.clear();
+    newLines.clear();
 
     return true;
 }
@@ -561,6 +562,19 @@ GenericChart::describe(const QList<GenericSeriesInfo> &all, QVector<Column::Hand
         if (spec.bands.isEmpty()) spec.bands = bands(info); // they are the same for all, or can't be told apart
     }
 
+    for (const GenericLine &line : newLines) {
+        if (!find(line.axis)) continue;
+        MarkerSpec marker;
+        marker.id = QString("line %1").arg(spec.markers.count());
+        marker.axis = line.axis;
+        marker.at = line.at;
+        marker.label = line.text;
+        marker.line = line.style;
+        marker.color = spec.theme.marker;
+        marker.text = line.color;
+        spec.markers << marker;
+    }
+
     // now what was said about the axes, if anything was. The first to be set wins
     for (AxisSpec &axis : spec.axes) {
         const int index = GenericAxisInfo::findAxis(newAxes, axis.id);
@@ -659,6 +673,7 @@ GenericChart::finaliseChart()
     // set current and wipe rest
     currentPlots = plots;
     newAxes.clear();
+    newLines.clear();
     newSeries.clear();
     setUpdatesEnabled(true);
 

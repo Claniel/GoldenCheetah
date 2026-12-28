@@ -80,6 +80,7 @@ class UserChart : public QWidget {
 
         Perspective *getPerspective() const { return perspective_; }
         void setPerspective(Perspective *x) { perspective_ = x; }
+        void showPreset(int index); // of the list in the sidebar, if it follows that
         bool followsPage() const { return chartinfo.pagefilter; } // it leaves out what the page it is on does
 
         // set background for all charts, legends etc
@@ -171,6 +172,7 @@ class UserChart : public QWidget {
         int drawnAs(const GenericSeriesInfo &series) const;
         int kind() const;
         static void skipZeros(GenericSeriesInfo &series);
+        void addLines(const DateRange &range, bool bars);
         QHash<QString, QStringList> lineUp(QList<GenericSeriesInfo> &all) const;
         void draw(const Subject &subject);
         void draw(const QVector<Subject> &subjects);
@@ -327,7 +329,7 @@ class UserChartSettings : public QWidget {
         QComboBox *orientation;
         QSlider *scale;
         ColorButton *bgcolor;
-        QCheckBox *intervalrefresh;
+        QCheckBox *intervalrefresh, *events, *today, *preset;
         DateSettingsEdit *dates; // in trends
         SearchFilterBox *filter; // as above
 

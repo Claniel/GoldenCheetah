@@ -1304,7 +1304,11 @@ GcWindowDialog::GcWindowDialog(GcWinID type, Context *context, GcChartWindow **h
     chartLayout->addWidget(title);
     title->setText(GcWindowRegistry::title(type));
 
-    win = GcWindowRegistry::newGcWindow(type, context);
+    // the charts in the sidebar are still those of LTM
+    if (sidebar) {
+        win = new LTMWindow(context);
+        win->setProperty("type", QVariant::fromValue<GcWinID>(type));
+    } else win = GcWindowRegistry::newGcWindow(type, context);
 
     // before we do anything, we need to set the perspective, in case
     // the chart uses it to decide something - apologies for the convoluted
@@ -1329,7 +1333,7 @@ GcWindowDialog::GcWindowDialog(GcWinID type, Context *context, GcChartWindow **h
 
     // settings passed as we're editing LTM chart sidebar
     // bit of a hack, but good enough for now.
-    if (type == GcWindowTypes::LTM && use) {
+    if (sidebar && use) {
         static_cast<LTMWindow*>(win)->applySettings(*use);
         win->setProperty("title", use->name);
         title->setText(use->name);
@@ -1512,19 +1516,15 @@ Perspective::presetSelected(int n)
         if (!currentStyle && tabbed->currentIndex() >= 0 && charts.count() > 0) {
 
             int index = tabbed->currentIndex();
-            GcWinID type = charts[index]->property("type").value<GcWinID>();
 
             // not on a 'library' chart
-            if (type != GcWindowTypes::LTM || static_cast<LTMWindow*>(charts[index])->preset() == false) {
+            if (!charts[index]->property("preset").toBool()) {
 
                 // find a 'library' chart
                 for(int n=0; n<charts.count(); n++) {
-                    GcWinID type = charts[n]->property("type").value<GcWinID>();
-                    if (type == GcWindowTypes::LTM) {
-                        if (static_cast<LTMWindow*>(charts[n])->preset() == true) {
-                            chartbar->setCurrentIndex(n);
-                            break;
-                        }
+                    if (charts[n]->property("preset").toBool()) {
+                        chartbar->setCurrentIndex(n);
+                        break;
                     }
                 }
             }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "RetiredCharts.h"
+#include "LTMConvert.h"
 #include "RideMetric.h"
+#include "SearchFilterBox.h"
 
 #include <cmath>
 
@@ -74,4 +76,42 @@ RetiredDistribution::convert()
     // it was a number of the smallest steps, of at most two decimals
     const double least = 1 / pow(10, std::min(x->precision(), 2)), bin = std::max(1.0, round(bin_/least)) * least;
     become("distribution", { { "$x", called(x) }, { "$y", called(y) }, { "$bin", bin }, { "$zeros", 0 } }, {}, { 0, false, color_, false });
+}
+
+LTMSettings
+RetiredLTM::asNew()
+{
+    LTMSettings none;
+    none.groupBy = LTM_DAY;
+    none.legend = true;
+    none.events = none.stack = false;
+    return none;
+}
+
+void
+RetiredLTM::setCurves(LTMSettings x)
+{
+    x.groupBy = curves_.groupBy;
+    x.legend = curves_.legend;
+    x.events = curves_.events;
+    x.stack = curves_.stack;
+    curves_ = x;
+    convert();
+}
+
+void
+RetiredLTM::convert()
+{
+    if (curves_.metrics.isEmpty()) return; // it is not there yet
+    GenericChartInfo info;
+    QList<GenericSeriesInfo> series;
+    QList<GenericAxisInfo> axes;
+    info.description = "";
+    const QStringList without = LTMConvert::chart(context, curves_, info, series, axes);
+    if (!without.isEmpty()) info.description = tr("These could not be converted:") + "\n" + without.join("\n");
+    info.preset = preset_;
+    info.stack = curves_.stack;
+    info.dates = dates_;
+    info.filter = SearchFilterBox::isNull(filter_) ? QString() : filter_;
+    applySettings(UserChart::write(info, series, axes));
 }

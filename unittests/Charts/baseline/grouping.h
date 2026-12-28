@@ -6,6 +6,7 @@
 // that starts on the first day of a week, and what LTM does not do. Included by baseline.cpp.
 
 #include "LTMPlot.h"
+#include "LTMWindow.h"
 #include "Trend.h"
 #include "UserChartData.h"
 
@@ -14,6 +15,19 @@
 typedef void (LTMPlot::*LTMData)(Context *, LTMSettings *, MetricDetail, QVector<double>&, QVector<double>&, int&, bool);
 READER(LTMPlotData, LTMData, &LTMPlot::createMetricData)
 READER(LTMPlotSettings, LTMSettings *LTMPlot::*, &LTMPlot::settings)
+
+// Nothing in the app opens one any more, so there is one to compare with that is never seen
+inline LTMPlot *ltmPlot(QWidget *window, Context *context)
+{
+    LTMWindow *ltm = window->findChild<LTMWindow*>("compared");
+    if (!ltm) {
+        ltm = new LTMWindow(context);
+        ltm->setObjectName("compared");
+        ltm->setParent(window);
+        ltm->hide();
+    }
+    return ltm->findChild<LTMPlot*>();
+}
 
 namespace {
 
@@ -31,7 +45,7 @@ void testTrend(QWidget *window, Context *context, RideItem *ride, Results &resul
         results.check(what, got == want, text(got).left(200) + ", not " + text(want).left(200));
     };
 
-    LTMPlot *plot = window->findChild<LTMPlot*>();
+    LTMPlot *plot = ltmPlot(window, context);
     results.check("there is an LTM chart to compare with", plot != NULL);
     if (plot) {
         const RideMetricFactory &factory = RideMetricFactory::instance();

@@ -74,6 +74,9 @@ class GenericAnnotationInfo {
         double slope, intercept, r2;
 };
 
+// a line up the chart at a place on an x axis, which is not of any series. The color is of its text
+struct GenericLine { QString axis; double at; QString text; Qt::PenStyle style; QColor color; };
+
 // keeping track of the series info
 class GenericSeriesInfo {
 
@@ -181,6 +184,8 @@ class GenericChartInfo {
 
         QString title;
         QString description;
+        bool preset = false; // in trends, it is what is selected in the list of charts in the sidebar
+        bool events = false, today = false; // in trends, lines where seasons start and at the events in them, and today
 
         int type;
         bool animate;
@@ -343,6 +348,8 @@ class GenericChart : public QWidget {
         // and whether it always has zero on it
         void setAxisZero(bool zero) { if (!newAxes.isEmpty()) newAxes.last().zero = zero; }
 
+        void addLine(const GenericLine &line) { newLines << line; }
+
         // plot background
         void setBackgroundColor(QColor);
 
@@ -381,6 +388,7 @@ class GenericChart : public QWidget {
         // to see the whole picture
         QList<GenericSeriesInfo> newSeries;
         QList<GenericAxisInfo> newAxes;
+        QVector<GenericLine> newLines;
 
         // active plots
         QList<ChartEngine::ChartSpec> currentPlots;

@@ -103,7 +103,7 @@ void testPlanned(Context *context, RideItem *ride, Results &results)
     results.check("and of those that are planned if their filter says so", with == both(justPlanned), with + " not " + both(justPlanned));
 
     // LTM, while it is there
-    if (LTMPlot *plot = context->mainWindow->findChild<LTMPlot*>()) {
+    if (LTMPlot *plot = ltmPlot(context->mainWindow, context)) {
         LTMSettings settings, *was = plot->*get(LTMPlotSettings());
         plot->*get(LTMPlotSettings()) = &settings;
         settings.start = QDateTime(winter.from, QTime(0,0));

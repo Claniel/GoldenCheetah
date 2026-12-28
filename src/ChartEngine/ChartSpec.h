@@ -88,6 +88,7 @@ struct MarkerSpec
     double at = 0;
     QColor color;
     QString label;
+    QColor text;                            // of the label of a level, when not the same
     Kind kind = Level;
     QString series;                         // hidden when this is
     Qt::PenStyle line = Qt::DashLine;

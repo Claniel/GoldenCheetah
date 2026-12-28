@@ -13,6 +13,7 @@
 #include "Measures.h"
 #include "RideFileCache.h"
 #include "SearchFilterBox.h"
+#include "Seasons.h"
 #include "UserChartData.h"
 
 READER(LTMCurveData, LTMData, &LTMPlot::createCurveData)
@@ -220,6 +221,133 @@ QStringList drawnOtherwise(LTMWindow &was, UserChart &now, const LTMSettings &se
     return wrong;
 }
 
+// A window of LTM as it was saved is a User Chart when it is opened
+void testRetiredLTM(Context *context, Results &results)
+{
+    using namespace ChartEngine;
+    typedef QList<QStringList> Saved;
+    const auto settingsOf = [](GcChartWindow *chart) { for (const ChartProperty &p : ChartProperty::read(chart)) if (p.name == "settings") return p.value; return QString(); };
+    const auto object = [&](GcChartWindow *chart) { return QJsonDocument::fromJson(settingsOf(chart).toUtf8()).object(); };
+
+    // those of the layouts we ship
+    int opened = 0;
+    QStringList wrong;
+    for (const QString &file : { "home-perspectives.xml", "plan-perspectives.xml" }) {
+        const QString text = textOf(qEnvironmentVariable("GC_BASELINE_REPO") + "/src/Resources/xml/" + file);
+        auto i = QRegularExpression("<chart id=\"7\"(.*?)</chart>", QRegularExpression::DotMatchesEverythingOption).globalMatch(text);
+        while (i.hasNext()) {
+            const QString body = i.next().captured(1);
+            Saved saved;
+            QHash<QString, QString> had;
+            auto k = QRegularExpression("<property name=\"(\\w+)\" type=\"(\\w+)\" value=\"([^\"]*)\"").globalMatch(body);
+            while (k.hasNext()) {
+                const auto m = k.next();
+                saved << QStringList { m.captured(1), m.captured(2), m.captured(3) };
+                had.insert(m.captured(1), m.captured(3));
+            }
+            const auto chart = openSaved(context, GcWindowTypes::LTM, saved);
+            const QJsonObject a = object(chart.get());
+            const LTMSettings curves = decode(QByteArray::fromBase64(had["settings"].toLatin1()));
+            const QString group = a["values"].toObject()["$group"].toString("week").trimmed();
+            opened++;
+            QStringList bad;
+            if (chart->type() != GcWindowTypes::UserTrends) bad << "type";
+            if (a["SERIES"].toArray().count() != curves.metrics.count()) bad << "curves";
+            if (group != LTMConvert::period(had["bin"].toInt() + 1)) bad << "group " + group;
+            if (a["events"].toBool() != (had["events"] == "1") || a["preset"].toBool() != (had["preset"] == "1")) bad << "events or preset";
+            if ((a["legendpos"].toInt() == ChartSpec::Nowhere) != (had["legend"] == "0")) bad << "legend";
+            if (a["dates"].toObject()["mode"].toInt() != had["useSelected"].toInt()) bad << "dates";
+            for (const ChartProperty &p : ChartProperty::read(chart.get())) if (p.name == "bin" || p.name == "preset" || p.type == "LTMSettings") bad << "saves " + p.name;
+            const auto again = openSaved(context, chart->type(), { { "settings", "QString", settingsOf(chart.get()) } });
+            if (settingsOf(again.get()) != settingsOf(chart.get())) bad << "changes when loaded again";
+            if (!bad.isEmpty()) wrong << had["title"] + ": " + bad.join(", ");
+        }
+    }
+    results.check("the LTM windows of a layout are opened as User Charts", opened > 10 && wrong.isEmpty(), QString("%1 of them. %2").arg(opened).arg(wrong.join("; ")));
+    const auto pmc = openSaved(context, GcWindowTypes::PerformanceManager, {}), blank = openSaved(context, GcWindowTypes::LTM, {});
+    results.check("so is a Performance Manager, and a new one", object(pmc.get())["SERIES"].toArray().count() == 3 && object(blank.get())["kind"].toString().trimmed() == "trend" && object(blank.get())["SERIES"].toArray().count() > 0,
+                  QString("%1 curves, and %2 with %3").arg(object(pmc.get())["SERIES"].toArray().count()).arg(object(blank.get())["kind"].toString()).arg(object(blank.get())["SERIES"].toArray().count()));
+
+    // one that follows the sidebar, and one that doesn't
+    const QList<LTMSettings> presets = context->athlete->presets;
+    context->athlete->presets.clear();
+    for (const auto &one : ltmCharts()) if (one.first == "charts.xml" && context->athlete->presets.count() < 3) context->athlete->presets << one.second;
+    const auto curvesOf = [&](GcChartWindow *chart) { QStringList names; for (const QJsonValue &v : object(chart)["SERIES"].toArray()) names << v.toObject()["name"].toString().trimmed(); return names; };
+    QStringList followed;
+    for (bool follows : { true, false }) {
+        const QByteArray bytes = encode(context->athlete->presets[0]);
+        const auto chart = openSaved(context, GcWindowTypes::LTM, { { "bin", "int", "2" }, { "events", "bool", "1" }, { "preset", "bool", follows ? "1" : "0" }, { "settings", "LTMSettings", QString(bytes.toBase64()) } });
+        const auto saved = openSaved(context, chart->type(), { { "settings", "QString", settingsOf(chart.get()) } }); // and once it is saved as what it is now
+        for (GcChartWindow *c : { chart.get(), saved.get() }) {
+            const QStringList before = curvesOf(c);
+            context->notifyPresetSelected(1);
+            context->notifyPresetSelected(99);
+            const QStringList after = curvesOf(c);
+            QStringList want;
+            for (const MetricDetail &m : context->athlete->presets[follows ? 1 : 0].metrics) want << m.uname;
+            const QJsonObject a = object(c);
+            if (after != want || (before == after) == follows || a["values"].toObject()["$group"].toString().trimmed() != "month" || !a["events"].toBool() || c->property("preset").toBool() != follows) followed << QString("%1: %2").arg(follows).arg(after.join(","));
+            context->notifyPresetSelected(0);
+        }
+    }
+    context->athlete->presets = presets;
+    results.check("one that follows the sidebar shows what is selected there, grouped as it was", followed.isEmpty(), followed.join("; "));
+
+    // seasons, events and today
+    Seasons *seasons = context->athlete->seasons;
+    const QList<Season> had = seasons->seasons;
+    const QDate today = QDate::currentDate(), starts = today.addDays(-60), race = today.addDays(20);
+    const DateRange year(today.addDays(-100), today.addDays(40), "This");
+    Season build, other;
+    build.setName("Build");
+    build.setAbsoluteStart(starts);
+    build.setAbsoluteEnd(today.addDays(60));
+    build.events << SeasonEvent("Race", race) << SeasonEvent("Long ago", today.addDays(-300)) << SeasonEvent("Same day", race);
+    other = build;
+    other.events.clear();
+    other.setName("This"); // what is shown is not a line on it
+    seasons->seasons = { build, other };
+    const QDate epoch(1900, 1, 1);
+    int pictures = 0;
+    const auto lines = [&](const QString &chart, QPair<double, double> *axis = nullptr) {
+        UserChart shown(NULL, context, true);
+        shown.resize(700, 400);
+        shown.show();
+        shown.applySettings(chart);
+        shown.setDateRange(year);
+        settle(30);
+        shown.grab().save(out.filePath(QString("ltm-lines-%1.png").arg(++pictures)));
+        const ChartScene *scene = engines(&shown).value(0).scene();
+        QMap<QString, double> at;
+        for (const MarkerSpec &m : scene->spec().markers) if (m.kind == MarkerSpec::Level) at.insert(m.label, m.at);
+        if (axis) *axis = { scene->range(scene->spec().series.value(0).xaxis).from, scene->range(scene->spec().series.value(0).xaxis).to };
+        return at;
+    };
+    const auto chartOf = [&](int style, bool events, int group) {
+        LTMSettings settings;
+        settings.groupBy = group;
+        settings.events = events;
+        MetricDetail m;
+        m.symbol = "total_distance";
+        m.uname = "Distance";
+        m.uunits = "km";
+        m.curveStyle = QwtPlotCurve::CurveStyle(style);
+        settings.metrics << m;
+        GenericChartInfo info;
+        QList<GenericSeriesInfo> all;
+        QList<GenericAxisInfo> axes;
+        LTMConvert::chart(context, settings, info, all, axes);
+        return UserChart::write(info, all, axes);
+    };
+    QPair<double, double> axis;
+    const auto on = lines(chartOf(QwtPlotCurve::Lines, true, LTM_DAY), &axis), off = lines(chartOf(QwtPlotCurve::Lines, false, LTM_DAY)), bars = lines(chartOf(QwtPlotCurve::Steps, true, LTM_DAY));
+    const auto is = [&](const QMap<QString, double> &at, double from) { return at.count() == 4 && at["Build"] == epoch.daysTo(starts) - from && at["Race"] == epoch.daysTo(race) - from && at["Same day"] == at["Race"] && at["Today"] == epoch.daysTo(today) - from; };
+    results.check("there are lines for seasons, events and today", is(on, 0) && off.keys() == QStringList("Today"), QStringList(on.keys()).join(",") + " | " + QStringList(off.keys()).join(","));
+    results.check("and on bars, where their period is", is(bars, epoch.daysTo(year.from)), QStringList(bars.keys()).join(",") + QString(" %1").arg(bars.value("Race")));
+    results.check("all the dates are there, with or without anything on them", axis.first == epoch.daysTo(year.from) && axis.second == epoch.daysTo(year.to), QString("%1 to %2").arg(axis.first).arg(axis.second));
+    seasons->seasons = had;
+}
+
 // whole charts, saved and loaded again as a layout does, and drawn
 void testConverted(MainWindow *, Context *context, const DateRange &range, const QStringList &some, Results &results)
 {
@@ -320,6 +448,7 @@ void testConverted(MainWindow *, Context *context, const DateRange &range, const
         results.check("and so is what is on top of it, and it is saved", all(series) && all2.count() == 1 && all(all2[0]));
     }
     testOnTop(context, results);
+    testRetiredLTM(context, results);
     const RideMetric *distance = RideMetricFactory::instance().rideMetric("total_distance");
     for (bool sidebar : { false, true }) {
         context->ishomefiltered = sidebar;
@@ -368,7 +497,7 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
         item->newInterval("Test", 100 + i, 700 + i*3, 0, 1, Qt::red, true);
     context->notifyRefreshUpdate(QDate()); // what is worked out from them, again
 
-    LTMPlot *plot = window->findChild<LTMPlot*>();
+    LTMPlot *plot = ltmPlot(window, context);
     if (!plot) { results.check("there is an LTM chart to compare with", false); return; }
     const DateRange whole(QDate(2026,6,22), QDate(2026,12,21), "Baseline"), midweek(QDate(2026,7,1), QDate(2026,11,18), "Midweek");
     DateRange range = whole;
@@ -625,7 +754,7 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
 // User Charts that show the same. Everything a chart does to have its values is in it, each time as if it were drawn again
 void timeHistory(MainWindow *window, Context *context, RideItem *ride, Results &results)
 {
-    LTMPlot *plot = window->findChild<LTMPlot*>();
+    LTMPlot *plot = ltmPlot(window, context);
     if (!plot) { results.check("there is an LTM chart to compare with", false); return; }
     const QList<RideItem*> &rides = context->athlete->rideCache->rides();
     const DateRange range(rides.first()->dateTime.date(), rides.last()->dateTime.date(), "History");
