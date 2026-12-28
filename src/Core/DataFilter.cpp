@@ -248,7 +248,7 @@ static struct {
 
     { "cumsum", 1 },  // cumsum(v) - returns a vector of cumulative sum for vector v
 
-    { "measures", 2 }, // measures(group, field|date) - returns vector of measures; where group
+    { "measures", 0 }, // measures(group, field|date [, readings] [, units]) - returns vector of measures; where group
                        // is the class of measures e.g. "Hrv" or "Body", and field is the field
                        // name you want to retrieve e.g. "WeightKg" for "Body" and "RMSSD" for "Hrv"
 
@@ -2713,11 +2713,19 @@ void Leaf::validateFilter(Context *context, DataFilterRuntime *df, Leaf *leaf)
 
                 } else if (leaf->function == "measures") {
 
-                    if (leaf->fparms.count() != 2) {
+                    if (leaf->fparms.count() < 2) {
                        leaf->inerror = true;
                        DataFiltererrors << QString(tr("measures(group, field) - must have group and field parameters."));
 
                     } else {
+
+                        // then what else is asked for
+                        for (int i=2; i<leaf->fparms.count(); i++) {
+                            static const QStringList options = { "readings", "units" };
+                            if (leaf->fparms[i]->type == Leaf::Symbol && options.contains(*(leaf->fparms[i]->lvalue.n))) continue;
+                            leaf->inerror = true;
+                            DataFiltererrors << QString(tr("measures(group, field [, readings] [, units]) - only those can follow the field."));
+                        }
 
                         // check first field is group...
                         int group=-1;
@@ -4624,6 +4632,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             // There may have been more zones earlier in the range than there are at the end of it,
             // and the time in those counts too. They have no name or limits now
             int named = nzones;
+            QStringList names; // of those that a label is made of
             QVector<double> seconds;
             if (field != "units" && field != "polarized" && field != "from" && (d != DateRange() || field == "seconds" || field == "time" || field == "percent")) {
                 const auto known = std::find_if(df->zoneTimes.constBegin(), df->zoneTimes.constEnd(), [&](const DataFilterRuntime::ZoneTimes &t) {
@@ -4692,6 +4701,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
                     else if (field == "color") strings << zoneColor(n, named).name();
 
                     else if (field == "label") {
+                        names << name;
                         const auto text = [&](double v) { return series == "pace" ? pacezones->kphToPaceString(v, metricpace) : QString::number(v); };
                         strings << (n == named-1 ? QString("%1 %2+").arg(name, text(low)) : QString("%1 %2-%3").arg(name, text(low), text(high)));
                     }
@@ -4715,10 +4725,14 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
 
             // those that are compared are beside each other, whatever the limits of each are
             if (field == "label" && df->zoneLabels) {
-                QStringList &shared = (*df->zoneLabels)[series];
+                DataFilterRuntime::ZoneLabels &shared = (*df->zoneLabels)[series];
                 for (int n=0; n<strings.count(); n++) {
-                    if (n < shared.count()) strings[n] = shared[n];
-                    else shared << strings[n];
+                    if (n >= shared.labels.count()) {
+                        shared.labels << strings[n];
+                        shared.names << (n < names.count() ? names[n] : strings[n]);
+                    }
+                    shared.differ |= shared.labels[n] != strings[n];
+                    strings[n] = shared.labels[n];
                 }
             }
 
@@ -6022,23 +6036,29 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             int field = m->context->athlete->measures->getFieldSymbols(group).indexOf(field_symbol);
             if (field < 0) wantdate = true;
 
+            // only the days that have a reading, or every day with a weight carried forward to the next
+            // and in the units of the user, or metric
+            bool readings=false, units=false;
+            for (int i=2; i<leaf->fparms.count(); i++) (*(leaf->fparms[i]->lvalue.n) == "readings" ? readings : units) = true;
+            const bool metric = !units || GlobalContext::context()->useMetricUnits;
+
             // what dates do we have measures for ?
-            QDate firstDate = m->context->athlete->measures->getStartDate(group);
-            QDate lastDate = m->context->athlete->measures->getEndDate(group);
+            const Measures *measures = m->context->athlete->measures;
+            QDate firstDate = measures->getStartDate(group);
+            QDate lastDate = measures->getEndDate(group);
 
             // get measures
             if (firstDate == QDate() || lastDate == QDate()) return returning;
 
-            for(QDate date=firstDate; date <= lastDate; date=date.addDays(1)) {
-
-                if (!spec.pass(date)) continue;
-                double value;
-                if (wantdate) value = earliest.daysTo(date);
-                else value = m->context->athlete->measures->getFieldValue(group,date,field);
-
-                returning.number() += value;
-                returning.asNumeric() << value;
-            }
+            QVector<double> values;
+            const auto add = [&](QDate date) {
+                if (!spec.pass(date)) return;
+                values << (wantdate ? earliest.daysTo(date) : measures->getFieldValue(group, date, field, metric));
+                returning.number() += values.last();
+            };
+            if (readings) for (const QDate &date : m->context->athlete->measures->getGroup(group)->getReadingDates(firstDate, lastDate)) add(date);
+            else for (QDate date=firstDate; date <= lastDate; date=date.addDays(1)) add(date);
+            returning.asNumeric() = values;
             return returning;
         }
 

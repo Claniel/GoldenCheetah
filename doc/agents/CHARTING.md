@@ -963,7 +963,7 @@ of this one. Mark is asked at each milestone. Before stopping, everything is com
 > - **Now:** M8, LTM (4.5, and the table in 11.3). The proof of the values and their speed is done (11.4, M8): `ltmProgram()` in `unittests/Charts/baseline/ltm.h` makes a formula of any curve.
 >   Left to do: what is drawn on top (trend lines, labels on the highest few points, markers of seasons, events and today), "Add metric", the converter for `LTMSettings`, which can start
 >   from `ltmProgram()`. The charts of the sidebar are converted when they are opened, and averages of a measure leave out days without one (all decided, 11.4). A commit for each part (11.2).
->   **Planned activities (V71, A22) are done**, see 11.4. Next are the other items that the review left for M8: V14, V77, V78, S32, A21, T5 and T32 to T34.
+>   **Planned activities (V71, A22) are done**, see 11.4, and so are V14, V77, V78, S32 and T32. Next are the others that the review left for M8: A21 (in part), T5, T33 and T34.
 >   **M8 is reviewed, fixed and reviewed again before it is squashed**, and is built by the ten rules in 11.2, *Review, fix, review*.
 >   Start with `Charts/ChartKinds.cpp`, where the kinds of chart are, `Charts/RetiredCharts.h`, which converts saved ones, and `Core/FormulaParameters.h`.
 > - **Parts 1 to 17 were reviewed from 26 to 28 December, and that is closed.** `doc/agents/CHARTING-REVIEW.md` is the inventory: all that was found, what was done about each and what checks it, and what goes to M8, M9, M11 and M13.
@@ -2098,6 +2098,10 @@ What it took, none of which was there:
 | 4 curves of bests, the first time | 111 | 108 | 67 | 1.9 |
 | and after that | 99 | 1.4 | 65 | 1.9 |
 | 5 metrics | 1.9 | 1.5 | 1.7 | 1.6 |
+| 2 measures, with a reading each day | 1.0 | 1.2 | 0.9 | 1.4 |
+| 2 estimates | 0.1 | 0.3 | 0.2 | 0.8 |
+| Banister | 0.1 | 0.3 | 0.1 | 0.4 |
+| Performances | 6.6 | 0.2 | 6.8 | 0.5 |
 | 2 formulas | 3.4 | 11.4 | 2.4 | 7.7 |
 
 A formula takes about 2 us for each activity, and what LTM has around one takes less than that.
@@ -2106,7 +2110,7 @@ A formula takes about 2 us for each activity, and what LTM has around one takes 
 
 - **Charts saved in the sidebar** (`charts.xml`): the list stays, and each is converted when it is opened.
 - **Curves of a formula of the user** may take up to 5 times what LTM does, and no more than 16 ms for a chart with a long history (Mark, 28 December 2026). All others are to be no slower. Making formulas quicker is moved to M11.
-- **The average of a measure** leaves out days without one. LTM counts them as 0. This replaces "That is kept" above, and goes in "Numbers that change" when it is done.
+- **The average of a measure** leaves out days without one. LTM counts them as 0. This replaces "That is kept" above. The converter asks for it with `measures(group, field, readings, units)`: only the days that have one, in the units of the user. Without those `measures()` is as it was, metric and with a weight carried forward.
 
 #### What a formula gets its values from
 
@@ -2128,6 +2132,8 @@ Anything new uses what is in this table, or adds to it. It does not work the sam
 
 **Numbers that change** in charts, tiles and summaries that are there already:
 
+- The average of a measure in LTM, by week or more, is of the days that have a reading once the chart is converted. It counted the others as 0, or for a weight as the last there was.
+- Comparing zones with their limits, the labels have only the names when the limits are not the same for all. They had those of the first.
 - A summary of a metric whose rule is the lowest value was never above 0, one of a standard deviation was a sum, and a missing value counted as -255 for all but the average temperature.
 - A tile of a metric that is a standard deviation or a mean square root had the average.
 - `bests()`, and `meanmax()` and `dist()` for dates, follow `activities()`.
@@ -2168,7 +2174,7 @@ called "(blank)", and names that only differ by a space are one. HrPw has no str
 
 What the reviews found, what was done about each, and what is left for M8, M9, M11 and M13, is in `doc/agents/CHARTING-REVIEW.md`.
 
-**Not checked yet:** all that is drawn on top of the curves, units that are not metric in LTM (a measure is in those of the user in LTM, but `measures()` is always metric, so the converter has to convert), and a real athlete with a long history.
+**Not checked yet:** all that is drawn on top of the curves, units that are not metric in LTM, but for measures, and a real athlete with a long history.
 
 ### 11.5 If we stop early
 

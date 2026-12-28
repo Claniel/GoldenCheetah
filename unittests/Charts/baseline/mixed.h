@@ -218,7 +218,7 @@ void testMixed(Context *context, RideItem *ride, Results &results)
     // zones with their limits, which changed on New Year's Day. Those that are compared share the names of the first, or
     // each would have a place of its own
     {
-        QHash<QString, QStringList> shared;
+        QHash<QString, DataFilterRuntime::ZoneLabels> shared;
         const auto labels = [&](QDate from, QDate to, bool comparing) {
             UserChartData data(context, NULL, "{ y { 1; } x { zones(power, label); } }", true);
             if (comparing) data.rt->zoneLabels = &shared;
@@ -252,13 +252,77 @@ void testMixed(Context *context, RideItem *ride, Results &results)
             const UserChartData *data = static_cast<UserChartData*>((chart.*get(UserChartSeries())).value(0).user1);
             return data ? Result(data->x).asString() : QVector<QString>();
         };
+        // what is written along the axis, which is only known when all of them are
+        const auto written = [&]() {
+            settle(50);
+            for (const ChartEngine::AxisSpec &a : engines(&chart).value(0).scene()->spec().axes) if (!a.vertical) return a.categories;
+            return QStringList();
+        };
         const QVector<QString> both = drawn();
+        const QStringList differ = written();
+        const QDate newYear = context->compareDateRanges[1].start, end = context->compareDateRanges[1].end;
+        context->compareDateRanges[1].start = QDate(2025,11,10);
+        context->compareDateRanges[1].end = QDate(2025,12,28);
+        drawn();
+        const QStringList agree = written();
+        context->compareDateRanges[1].start = newYear;
+        context->compareDateRanges[1].end = end;
         context->compareDateRanges[0].checked = false;
         const QVector<QString> alone = drawn();
         context->isCompareDateRanges = false;
         context->compareDateRanges.clear();
         results.check("one that is compared by itself has limits of its own", both == before && alone == after, both.value(1) + " then " + alone.value(1));
+        QStringList names, limits;
+        for (const QString &label : before) { names << label.section(' ', 0, 0); limits << label; }
+        results.check("zones that are compared have no limits when those differ", differ == names, differ.join(", ") + " not " + names.join(", "));
+        results.check("and have them when they don't", agree == limits, agree.join(", ") + " not " + limits.join(", "));
         results.check("zones that are compared are beside each other", before.count() == 7 && before != after && first == before && second == before, before.value(1) + ", " + after.value(1) + " and " + second.value(1));
+    }
+
+    // two things of the zones in one program, when there were more zones earlier than there are now
+    {
+        const int index = factory.rideMetric("time_in_zone_L9")->index();
+        RideItem *item = done.first();
+        const double was = item->metrics()[index];
+        item->metrics()[index] = 500;
+        UserChartData data(context, NULL, "{ x { zones(power, label); } y { zones(power, seconds); } }", true);
+        data.compute(ride, Specification(), winter);
+        const QVector<QString> labels = data.x.asString();
+        const QVector<double> seconds = data.y.asNumeric(), alone = run("zones(power, seconds)");
+        item->metrics()[index] = was;
+        results.check("zones there are no more have their time, and a number", labels.count() == 9 && seconds.count() == 9 && labels.value(8) == "9" && seconds.value(8) == 500 && seconds == alone && labels.value(0).contains("-"),
+                      QString("%1 and %2, %3").arg(labels.count()).arg(seconds.count()).arg(labels.value(8)));
+    }
+
+    // Measures: there is one every third day from 1 November. A weight is carried forward to the next, and others are not
+    {
+        QList<double> weights;
+        const QList<Measure> &all = context->athlete->measures->getGroup(Measures::BodySymbol)->measures();
+        for (const Measure &m : all) if (winter.pass(m.when.date())) weights << m.values[0];
+        const int days = winter.from.daysTo(winter.to) + 1;
+        const QVector<double> every = run("measures(\"Body\", \"WEIGHTKG\")"), some = run("measures(\"Body\", \"WEIGHTKG\", readings)"), dates = run("measures(\"Body\", \"date\", readings)");
+        results.check("a weight is carried forward", every.count() == days && !every.contains(0), QString::number(every.count()));
+        results.check("but not when readings are asked for", weights.count() > 20 && QList<double>(some.begin(), some.end()) == weights && dates.count() == weights.count(), QString("%1 and %2 of %3").arg(some.count()).arg(dates.count()).arg(weights.count()));
+        const QVector<double> hrv = run("measures(\"Hrv\", \"RMSSD\")");
+        results.check("and others have none for the days between", hrv.count() == days && hrv.count(0) == days - run("measures(\"Hrv\", \"RMSSD\", readings)").count(), QString::number(hrv.count(0)));
+
+        GlobalContext::context()->useMetricUnits = false;
+        const QVector<double> pounds = run("measures(\"Body\", \"WEIGHTKG\", readings, units)"), kilos = run("measures(\"Body\", \"WEIGHTKG\", readings)");
+        GlobalContext::context()->useMetricUnits = true;
+        results.check("in the units of the user if they are asked for", kilos == some && pounds.count() == some.count() && std::abs(pounds.value(0) / some.value(0, 1) - 2.2046) < 0.001 && run("measures(\"Body\", \"WEIGHTKG\", readings, units)") == some, QString("%1 and %2").arg(pounds.value(0)).arg(some.value(0)));
+        results.check("nothing else can be asked for", DataFilter(NULL, context, "measures(\"Body\", \"WEIGHTKG\", reading)").getErrors().count() > 0);
+
+        // the last of a day that has two, and none before the first
+        MeasuresGroup *group = context->athlete->measures->getGroup(Measures::BodySymbol);
+        QList<Measure> kept = group->measures(), more = kept;
+        Measure late = kept[5];
+        late.when = QDateTime(kept[5].when.date(), QTime(23,59,59));
+        late.values[0] = 99;
+        more << late;
+        group->setMeasures(more);
+        const double last = group->getFieldValue(late.when.date()), next = group->getFieldValue(late.when.date().addDays(1)), first = group->getFieldValue(kept[0].when.date().addDays(-1));
+        group->setMeasures(kept);
+        results.check("the last reading of a day counts", last == 99 && next == 99 && first == 0, QString("%1, %2, %3").arg(last).arg(next).arg(first));
     }
 
     // bars of a time, beside those of a distance, have an axis of times

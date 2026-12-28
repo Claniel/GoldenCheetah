@@ -697,6 +697,15 @@ UserChart::draw(const QVector<Subject> &subjects)
         }
     }
 
+    // Zones that do not have the same limits for all are called by their name alone. Which is only known now
+    for (const DataFilterRuntime::ZoneLabels &zones : std::as_const(zoneLabels)) {
+        if (!zones.differ) continue;
+        for (GenericSeriesInfo &series : all) for (QString &label : series.labels) {
+            const int n = zones.labels.indexOf(label);
+            if (n >= 0) label = zones.names[n];
+        }
+    }
+
     // the places along each axis of a bar chart, and the slices of a pie
     QMap<QString, QStringList> places;
     QMap<QString, double> totals;

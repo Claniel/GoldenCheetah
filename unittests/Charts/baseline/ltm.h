@@ -73,12 +73,19 @@ QString ltmProgram(const DataFilter &known, const MetricDetail &m, const QString
     case METRIC_FORMULA: {
         QString own = m.formula.trimmed();
         if (!own.endsWith(";") && !own.endsWith("}")) own += "\n;";
+        // one that is a block already can't be in another
+        DataFilter formula(NULL, known.context, m.formula);
+        if (!formula.root() || formula.root()->type != Leaf::Compound) own = "{ " + own + " }";
         const QString rule = Trend::rules().value(m.formulaType);
         const QString seconds = m.uunits == "seconds" ? "/3600" : "";
         // the rule for an average leaves out zeros, as LTM does
-        return "{ init { xx <- 0; yy <- 0; ww <- 0; n <- 0; } value { " + own + " } "
-               "activity { " + "if (" + (filter.isEmpty() ? "1" : filter) + ") { xx[n] <- Date; v <- value(); yy[n] <- v" + seconds + "; ww[n] <- Duration*bool(v<>0); n <- n+1; } } "
-               "y { n > 0 ? " + (rule == "runningtotal" ? "cumsum(trend(yy, xx, " + period + ", sum))" : "trend(yy, xx, " + period + ", " + rule + ", ww)") + " : 0; } }";
+        // names of our own, that the formula does not use
+        QString our = "ltm_";
+        while (own.contains(our, Qt::CaseInsensitive) || filter.contains(our, Qt::CaseInsensitive)) our += "_";
+        const QString xx = our + "x", yy = our + "y", ww = our + "w", n = our + "n", v = our + "v";
+        return "{ init { " + xx + " <- 0; " + yy + " <- 0; " + ww + " <- 0; " + n + " <- 0; } value " + own + " "
+               "activity { " + "if (" + (filter.isEmpty() ? "1" : filter) + ") { " + xx + "[" + n + "] <- Date; " + v + " <- value(); " + yy + "[" + n + "] <- " + v + seconds + "; " + ww + "[" + n + "] <- Duration*bool(" + v + "<>0); " + n + " <- " + n + "+1; } } "
+               "y { " + n + " > 0 ? " + (rule == "runningtotal" ? "cumsum(trend(" + yy + ", " + xx + ", " + period + ", sum))" : "trend(" + yy + ", " + xx + ", " + period + ", " + rule + ", " + ww + ")") + " : 0; } }";
     }
     case METRIC_D_MEASURE: {
         // by its place in the list, as it is saved
@@ -87,7 +94,7 @@ QString ltmProgram(const DataFilter &known, const MetricDetail &m, const QString
             group = context->athlete->measures->getGroupSymbols().value(m.measureGroup);
             field = context->athlete->measures->getFieldSymbols(m.measureGroup).value(m.measureField);
         }
-        return QString("{ y { trend(measures(\"%1\", \"%2\"), measures(\"%1\", \"date\"), %3, average); } }").arg(group, field, period);
+        return QString("{ y { trend(measures(\"%1\", \"%2\", readings, units), measures(\"%1\", \"date\", readings), %3, average); } }").arg(group, field, period);
     }
     case METRIC_BANISTER: {
         const QString load = formulaName(known, m.symbol), perf = formulaName(known, m.perfSymbol.isEmpty() ? "power_index" : m.perfSymbol);
@@ -254,6 +261,18 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
             const QString program = ltmProgram(known, m, period.name, why);
             QMap<int, double> want;
             for (int i=0; i<=n && i<x.count(); i++) if (y[i]) want[int(x[i])] = y[i];
+            if (m.type == METRIC_D_MEASURE) {
+                // on purpose not what LTM has: the average of the readings there are, and not of every day
+                want.clear();
+                QMap<int, QVector<double>> all;
+                const QDate start = settings.start.date();
+                for (const Measure &one : context->athlete->measures->getGroup(m.measureGroup)->measures()) {
+                    const QDate day = one.when.date();
+                    if (day < range.from || day > range.to) continue;
+                    all[period.ltm == LTM_DAY ? range.from.daysTo(day) : period.ltm == LTM_WEEK ? start.daysTo(day)/7 : (day.year()-start.year())*12 + day.month()-start.month()] << one.values[m.measureField];
+                }
+                for (auto i = all.constBegin(); i != all.constEnd(); ++i) want[i.key()] = std::accumulate(i->begin(), i->end(), 0.0) / i->count();
+            }
             if (!program.isEmpty()) {
                 UserChartData data(context, &chart, program, true);
                 if (data.program->getErrors().count()) {
@@ -285,11 +304,11 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
                         if (!a && m.type == METRIC_FORMULA && m.formulaType == RideMetric::RunningTotal) continue; // it stays where it was
                         if (!differ++) first = QString("[%1] LTM %2 formula %3").arg(i).arg(a).arg(b);
                         worst = qMax(worst, off);
-                        // LTM counts the days before the first ride and after the last measure as zero in the average of a
-                        // period that is only partly before or after, a formula has no value for them
-                        const bool edge = (m.type == METRIC_D_MEASURE && i == want.lastKey()) || (m.type == METRIC_BANISTER && i == want.firstKey());
+                        // LTM counts the days before the first ride as zero in the average of a period that is only partly
+                        // before, a formula has no value for them
+                        const bool edge = m.type == METRIC_BANISTER && i == want.firstKey();
                         // and the first week has all of its days for what there is for every day, whichever the range starts on
-                        const bool before = variant == Midweek && i == 0 && (m.type == METRIC_PM || m.type == METRIC_STRESS || m.type == METRIC_ESTIMATE || m.type == METRIC_BANISTER || m.type == METRIC_D_MEASURE);
+                        const bool before = variant == Midweek && i == 0 && (m.type == METRIC_PM || m.type == METRIC_STRESS || m.type == METRIC_ESTIMATE || m.type == METRIC_BANISTER);
                         if (!edge && !before) inside++;
                     }
                     if (inside) tally.wrong << line.simplified() + " " + first;
@@ -306,6 +325,46 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
     }
     }
     range = whole;
+    // a measure is in the units of the user, as in LTM. By day, where there is a reading, both have the same
+    {
+        GlobalContext::context()->useMetricUnits = false;
+        MetricDetail m;
+        m.type = METRIC_D_MEASURE;
+        m.measureGroup = context->athlete->measures->getGroupSymbols().indexOf("Body");
+        m.measureField = 0;
+        settings.groupBy = LTM_DAY;
+        settings.start = QDateTime(range.from, QTime(0,0));
+        settings.end = QDateTime(range.to, QTime(23,59,59));
+        settings.metrics = { m };
+        QVector<double> x, y;
+        int n = -1;
+        (plot->*get(LTMCurveData()))(context, &settings, m, x, y, n, false);
+        QString why;
+        UserChartData data(context, &chart, ltmProgram(known, m, "day", why), true);
+        data.compute(ride, Specification(), range);
+        GlobalContext::context()->useMetricUnits = true;
+        const QVector<double> got = data.y.asNumeric();
+        int same = 0, other = 0;
+        for (int i=0; i<=n && i<x.count(); i++) if (const double v = got.value(int(x[i]))) (std::abs(v - y[i]) < 1e-6 && v > 80 ? same : other)++;
+        results.check("a measure is in the units of the user, as in LTM", same > 50 && !other, QString("%1 same, %2 not").arg(same).arg(other));
+    }
+    // a formula of the user may use any name, those of the program around it too
+    {
+        QString errors;
+        const auto weekly = [&](const QString &formula) {
+            MetricDetail m;
+            m.type = METRIC_FORMULA;
+            m.formula = formula;
+            m.formulaType = RideMetric::Total;
+            QString why;
+            UserChartData data(context, &chart, ltmProgram(known, m, "week", why), true);
+            data.compute(ride, Specification(), range);
+            errors = data.program->getErrors().join("; ");
+            return data.y.asNumeric();
+        };
+        const QVector<double> plain = weekly("Distance * 2"), clash = weekly("{ n <- 2; v <- Distance; xx <- 5; ltm_n <- 7; v * n; }");
+        results.check("a formula can use the names of the program around it", plain.count() > 20 && plain == clash, QString("%1 and %2, %3").arg(plain.count()).arg(clash.count()).arg(errors));
+    }
     // but one that was saved before has the numbers it had
     const auto pmcOf = [&](bool says) {
         UserChartData data(context, &chart, "{ y { pmc(TriScore, lts); } }", true);
@@ -423,6 +482,39 @@ void timeHistory(MainWindow *window, Context *context, RideItem *ride, Results &
         m.formulaType = RideMetric::Average;
         charts["formulas"] << m;
     }
+    // a weight and an HRV every day of it
+    for (MeasuresGroup *group : context->athlete->measures->getGroups()) {
+        QList<Measure> all;
+        for (QDate day = range.from; day <= range.to; day = day.addDays(1)) {
+            Measure one;
+            one.when = QDateTime(day, QTime(7,0,0));
+            one.values[0] = 60 + day.dayOfYear() % 20;
+            all << one;
+        }
+        group->setMeasures(all);
+        MetricDetail m;
+        m.type = METRIC_D_MEASURE;
+        m.measureGroup = context->athlete->measures->getGroupSymbols().indexOf(group->getSymbol());
+        m.measureField = 0;
+        charts["measures"] << m;
+    }
+    for (int of : { ESTIMATE_CP, ESTIMATE_WPRIME }) {
+        MetricDetail m;
+        m.type = METRIC_ESTIMATE;
+        m.model = "cp3";
+        m.estimate = of;
+        charts["estimates"] << m;
+    }
+    MetricDetail p;
+    p.type = METRIC_PERFORMANCE;
+    p.tests = p.perfs = true;
+    charts["performances"] << p;
+    MetricDetail b;
+    b.type = METRIC_BANISTER;
+    b.symbol = "coggan_tss";
+    b.perfSymbol = "power_index";
+    b.stressType = 2;
+    charts["Banister"] << b;
     QStringList some;
     for (int i=0; i<rides.count(); i++) if (i % 3) some << rides[i]->fileName;
     for (const bool sidebar : { false, true }) {

@@ -210,8 +210,10 @@ public:
     struct ZoneTimes { QString prefix; FilterSet filters; DateRange range; QVector<double> seconds; };
     QList<ZoneTimes> zoneTimes;
 
-    // what each zone is called with its limits, by the first of those that are compared, or they would have a place each
-    QHash<QString, QStringList> *zoneLabels = nullptr;
+    // What each zone is called with its limits, by the first of those that are compared, or they would have a place each.
+    // When the limits are not the same for all, whoever compares them has to use the names alone
+    struct ZoneLabels { QStringList labels, names; bool differ = false; };
+    QHash<QString, ZoneLabels> *zoneLabels = nullptr;
 
     // Whatever runs a program does this first, or it has what was kept the last time. Not for the indexes
     // below, which are where the last sample was found when it is run for one after another
