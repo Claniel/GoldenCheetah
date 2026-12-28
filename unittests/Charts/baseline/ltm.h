@@ -268,6 +268,14 @@ void testRetiredLTM(Context *context, Results &results)
     results.check("so is a Performance Manager, and a new one", object(pmc.get())["SERIES"].toArray().count() == 3 && object(blank.get())["kind"].toString().trimmed() == "trend" && object(blank.get())["SERIES"].toArray().count() > 0,
                   QString("%1 curves, and %2 with %3").arg(object(pmc.get())["SERIES"].toArray().count()).arg(object(blank.get())["kind"].toString()).arg(object(blank.get())["SERIES"].toArray().count()));
 
+    // a chart file ends any text with a space, so that is what no filter looks like in one
+    QStringList filters;
+    for (int id : { int(GcWindowTypes::LTM), 34 }) for (const char *none : { "search: ", "filter: ", "search:", "" }) {
+        const auto chart = openSaved(context, id, { { "filter", "QString", none }, { "useSelected", "int", "0" } });
+        if (!SearchFilterBox::isNull(object(chart.get())["filter"].toString()) || object(chart.get())["filter"].toString() != "") filters << QString("%1 '%2'").arg(id).arg(none);
+    }
+    results.check("a chart file with no filter has none", filters.isEmpty(), filters.join(", "));
+
     // one that follows the sidebar, and one that doesn't
     const QList<LTMSettings> presets = context->athlete->presets;
     context->athlete->presets.clear();

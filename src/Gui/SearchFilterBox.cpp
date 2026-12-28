@@ -107,6 +107,7 @@ SearchFilterBox::matches(Context *context, QString filter)
 bool 
 SearchFilterBox::isNull(QString filter) // is the filter null ?
 {
+    filter = filter.trimmed(); // a chart file ends any text with a space
     if (filter == "filter:" || filter == "search:" || filter == "") return true;
     else return false;
 }
