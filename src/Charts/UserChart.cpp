@@ -279,8 +279,20 @@ UserChart::refresh()
     if (subjects.count() == 1) draw(subjects[0]);
     else draw(subjects);
 
+    matched.clear();
+
     // all done
     chart->finaliseChart();
+}
+
+// those that pass the filter of a series, which several may have
+const QStringList &
+UserChart::matching(Context *athlete, const QString &filter)
+{
+    const auto key = qMakePair(athlete, filter);
+    auto known = matched.find(key);
+    if (known == matched.end()) known = matched.insert(key, SearchFilterBox::matches(athlete, filter));
+    return *known;
 }
 
 // run the program of a series for a ride or dates, and prepare what it returns
@@ -299,6 +311,10 @@ UserChart::compute(GenericSeriesInfo &series, const Subject &subject)
     UserChartData *ucd = static_cast<UserChartData*>(series.user1);
     // NOTE: specification is blank so doesn't honor perspective or filters, use activity {} in program for that (!!)
     if (subject.only) ucd->rt->only = *subject.only;
+    if (rangemode && !SearchFilterBox::isNull(series.filter)) {
+        if (!ucd->rt->only) ucd->rt->only = DataFilter::filtersOf(subject.context);
+        ucd->rt->only->addFilter(true, matching(subject.context, series.filter));
+    }
     if (compared_) ucd->rt->zoneLabels = &zoneLabels;
     if (rangemode && !chartinfo.pagefilter && ucd->factivity && perspective_ && perspective_->isFiltered())
         ucd->page = FilterSet(true, perspective_->filterlist(subject.range, false, QStringList(), subject.context));
@@ -618,6 +634,7 @@ UserChart::draw(const Subject &subject)
         // we do NOT set align, this is managed in generic plot on our behalf
         chart->configureAxis(axis.name, axis.visible, -1, min, max, axis.type,
                              axis.labelcolor.name(), axis.axiscolor.name(), axis.log, axis.categories);
+        chart->setAxisZero(axis.zero);
     }
 }
 
@@ -815,6 +832,7 @@ UserChart::draw(const QVector<Subject> &subjects)
             if (!dates || kind == GC_CHART_BAR) names = places.value(axis.name);
         } else if (dates) type = GenericAxisInfo::CONTINUOUS;
         chart->configureAxis(axis.name, axis.visible, -1, min, max, type, color, color, axis.log, names);
+        chart->setAxisZero(axis.zero);
 
         if (dates && !pie && !(bars && axis.groupby == GenericAxisInfo::NONE)) {
             switch (axis.groupby) {
@@ -1009,7 +1027,7 @@ valuesFromJson(const QJsonObject &obj)
 }
 
 QString
-UserChart::settings() const
+UserChart::write(const GenericChartInfo &chartinfo, const QList<GenericSeriesInfo> &seriesinfo, const QList<GenericAxisInfo> &axisinfo)
 {
     QString returning;
 
@@ -1053,6 +1071,7 @@ UserChart::settings() const
         out << "\"yname\": \""   << Utils::jsonprotect2(series.yname) << "\", ";
         out << "\"program\": \"" << Utils::jsonprotect2(series.string1) << "\", ";
         if (series.values.count()) out << "\"values\": " << valuesToJson(series.values) << ", ";
+        if (series.filter != "") out << "\"filter\": \"" << Utils::jsonprotect2(series.filter) << "\", ";
         if (series.nameis != "") out << "\"nameis\": \"" << Utils::jsonprotect2(series.nameis) << "\", ";
         if (series.xis != "") out << "\"xis\": \"" << Utils::jsonprotect2(series.xis) << "\", ";
         if (series.yis != "") out << "\"yis\": \"" << Utils::jsonprotect2(series.yis) << "\", ";
@@ -1100,6 +1119,7 @@ UserChart::settings() const
         out << "\"groupby\": "      << static_cast<int>(axis.groupby) << ", ";
         out << "\"visible\": "      << (axis.visible ? "true" : "false") << ", ";
         out << "\"fixed\": "        << (axis.fixed ? "true" : "false") << ", ";
+        if (axis.zero) out << "\"zero\": true, ";
         out << "\"log\": "          << (axis.log ? "true" : "false") << ", ";
         out << "\"minorgrid\": "    << (axis.minorgrid ? "true" : "false") << ", ";
         out << "\"majorgrid\": "    << (axis.majorgrid ? "true" : "false") << ", ";
@@ -1158,6 +1178,7 @@ UserChart::read(const QString &x, GenericChartInfo &chartinfo, QList<GenericSeri
         add.yname = Utils::jsonunprotect2(series["yname"].toString());
         add.string1 = Utils::jsonunprotect2(series["program"].toString());
         add.values = valuesFromJson(series["values"].toObject());
+        add.filter = Utils::jsonunprotect2(series["filter"].toString());
         add.draw = series["draw"].toInt();
         add.nameis = Utils::jsonunprotect2(series["nameis"].toString());
         add.xis = Utils::jsonunprotect2(series["xis"].toString());
@@ -1203,6 +1224,7 @@ UserChart::read(const QString &x, GenericChartInfo &chartinfo, QList<GenericSeri
         add.maxy = axis["maxy"].toDouble();
         add.visible = !axis.contains("visible") || axis["visible"].toBool();
         add.fixed = axis["fixed"].toBool();
+        add.zero = axis["zero"].toBool();
         add.log = axis["log"].toBool();
         add.minorgrid = axis["minorgrid"].toBool();
         add.majorgrid = axis["majorgrid"].toBool();
@@ -2012,10 +2034,10 @@ UserChartSettings::deleteAxis()
     emit chartConfigChanged();
 }
 
-void
-UserChartSettings::refreshAxesTab()
+// the axes that the series need, as those are that there are already
+QList<GenericAxisInfo>
+UserChart::axesOf(const QList<GenericSeriesInfo> &seriesinfo, const QList<GenericAxisInfo> &axisinfo, bool rangemode)
 {
-    // first lets create a list of what we think we need
     QList<GenericAxisInfo> want;
     QStringList have;
     foreach(GenericSeriesInfo series, seriesinfo) {
@@ -2066,7 +2088,14 @@ UserChartSettings::refreshAxesTab()
             have << series.yname;
         }
     }
-    axisinfo = want;
+    return want;
+}
+
+void
+UserChartSettings::refreshAxesTab()
+{
+    // first lets create a list of what we think we need
+    axisinfo = UserChart::axesOf(seriesinfo, axisinfo, rangemode);
 
     // just refresh based upon axisinfo
     axisTable->clear();
@@ -2237,6 +2266,14 @@ EditUserSeriesDialog::EditUserSeriesDialog(Context *context, bool rangemode, Gen
     // we allow colors using the GC palette and default to power colors
     color = new ColorButton(this, "Color", QColor(1,1,CPOWER), true, false);
     cf->addRow(tr("Color"), color);
+    filter = NULL;
+    if (rangemode) {
+        filter = new SearchFilterBox(this, context);
+        HelpWhatsThis *searchHelp = new HelpWhatsThis(filter);
+        filter->setWhatsThis(searchHelp->getWhatsThisText(HelpWhatsThis::SearchFilterBox));
+        filter->setFilter(series.filter);
+        cf->addRow(tr("Filter"), filter);
+    }
 
     // the rest is not often wanted
     more = new QWidget(page);
@@ -2439,6 +2476,7 @@ EditUserSeriesDialog::okClicked()
 {
     // the name, units, drawing, color and values are there already
     series.string1 = program->toPlainText();
+    if (filter) series.filter = SearchFilterBox::isNull(filter->filter()) ? QString() : filter->filter();
     series.group = groupname->text();
     series.line = line->currentData().toInt();
     series.symbol = symbol->currentData().toInt();
@@ -2514,6 +2552,11 @@ EditUserAxisDialog::EditUserAxisDialog(Context *context, GenericAxisInfo &info)
     zz->addWidget(max);
     zz->addStretch();
     cf->addRow(tr("Range"),zz);
+    zero = new QCheckBox(tr("Always show zero"));
+    zero->setChecked(original.zero);
+    zero->setEnabled(!original.fixed);
+    connect(fixed, &QCheckBox::toggled, zero, &QWidget::setDisabled);
+    cf->addRow(tr(" "), zero);
     cf->addRow(tr(" "), new QWidget(this));
 
     // smoothing of series with a time axis - otherwise not shown
@@ -2618,6 +2661,7 @@ EditUserAxisDialog::okClicked()
     original.log= log->isChecked();
     original.visible = visible->isChecked();
     original.fixed = fixed->isChecked();
+    original.zero = zero->isChecked();
     if (original.orientation==Qt::Horizontal){
         original.minx= min->value();
         original.maxx= max->value();

@@ -960,10 +960,10 @@ of this one. Mark is asked at each milestone. Before stopping, everything is com
 > **Handover, 28 December 2026**
 >
 > - **Where we are:** M0 to M7 are signed off and squashed, M7 as a commit for each chart (11.2). See 11.4.
-> - **Now:** M8, LTM (4.5, and the table in 11.3). The proof of the values and their speed is done (11.4, M8): `ltmProgram()` in `unittests/Charts/baseline/ltm.h` makes a formula of any curve.
->   Left to do: what is drawn on top (trend lines, labels on the highest few points, markers of seasons, events and today), "Add metric", the converter for `LTMSettings`, which can start
->   from `ltmProgram()`. The charts of the sidebar are converted when they are opened, and averages of a measure leave out days without one (all decided, 11.4). A commit for each part (11.2).
->   **Planned activities (V71, A22) are done**, see 11.4, and so are V14, V77, V78, S32 and T32. Next are the others that the review left for M8: A21 (in part), T5, T33 and T34.
+> - **Now:** M8, LTM (4.5, and the table in 11.3). The proof of the values and their speed is done (11.4, M8): `Charts/LTMConvert` makes a User Chart of any LTM chart, and the part `ltm` of the tests compares each curve with LTM.
+>   Left to do: what is drawn on top (trend lines, labels on the highest few points, markers of seasons, events and today), "Add metric", and using the converter: LTM windows, those of a
+>   layout and the presets of the sidebar still open as LTM. The charts of the sidebar are converted when they are opened, and averages of a measure leave out days without one (all decided, 11.4). A commit for each part (11.2).
+>   **Planned activities (V71, A22) are done**, see 11.4, and so are V14, V77, V78, S32 and T32. So are A21 and T5. Next are the others that the review left for M8: T33 and T34.
 >   **M8 is reviewed, fixed and reviewed again before it is squashed**, and is built by the ten rules in 11.2, *Review, fix, review*.
 >   Start with `Charts/ChartKinds.cpp`, where the kinds of chart are, `Charts/RetiredCharts.h`, which converts saved ones, and `Core/FormulaParameters.h`.
 > - **Parts 1 to 17 were reviewed from 26 to 28 December, and that is closed.** `doc/agents/CHARTING-REVIEW.md` is the inventory: all that was found, what was done about each and what checks it, and what goes to M8, M9, M11 and M13.
@@ -2111,6 +2111,15 @@ A formula takes about 2 us for each activity, and what LTM has around one takes 
 - **Charts saved in the sidebar** (`charts.xml`): the list stays, and each is converted when it is opened.
 - **Curves of a formula of the user** may take up to 5 times what LTM does, and no more than 16 ms for a chart with a long history (Mark, 28 December 2026). All others are to be no slower. Making formulas quicker is moved to M11.
 - **The average of a measure** leaves out days without one. LTM counts them as 0. This replaces "That is kept" above. The converter asks for it with `measures(group, field, readings, units)`: only the days that have one, in the units of the user. Without those `measures()` is as it was, metric and with a weight carried forward.
+
+**The converter** is `LTMConvert`: `curve()` for a `MetricDetail` and `chart()` for `LTMSettings`. All 68 charts in the repository, with 261 curves, convert, save and load, and no curve is left out.
+
+- A curve of a metric is as a new one is, with a control for the metric and an axis of times for one that is a time. All others are formulas, grouped by `$group`, which is a setting of the chart.
+- **A curve has a filter of its own** (`filter` of a series), as in LTM. It adds to that of the chart, the page and the sidebar, and can be a search. It is in the dialog of a curve.
+- **An axis can always have zero on it** (`zero`), as those of LTM did. It is in the dialog of an axis.
+- Sticks are bars, and the symbols that a User Chart does not have are circles. Where some bars were stacked, all are.
+- `trend(date, ...)` for a range with both ends no longer goes through the activities, which it did not need.
+- Left to do: labels on the highest and lowest few, trend lines, outliers, smoothing, a baseline, zone shading, events, room above the highest point, and gaps where a measure or an estimate has none.
 
 #### What a formula gets its values from
 

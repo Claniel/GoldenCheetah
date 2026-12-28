@@ -101,6 +101,7 @@ class GenericSeriesInfo {
         void *user1, *user2, *user3, *user4;
         QString string1, string2, string3, string4;
         QHash<QString, QVariant> values; // of the parameters its program declares
+        QString filter; // in trends, of the activities it is of, besides those of the chart. As that of the chart is
 
         // properties, from setCurve(...)
         QString name;
@@ -280,6 +281,7 @@ class GenericAxisInfo {
         QString labelcolorstring, axiscolorstring;
         QStringList categories;
         QString title; // when it is not the name
+        bool zero = false; // always has zero on it, when it is not fixed
 
         // aggregation and smoothing
         double smooth;
@@ -329,6 +331,9 @@ class GenericChart : public QWidget {
 
         // what the axis just configured counts, in place of its name
         void setAxisTitle(QString title) { if (!newAxes.isEmpty()) newAxes.last().title = title; }
+
+        // and whether it always has zero on it
+        void setAxisZero(bool zero) { if (!newAxes.isEmpty()) newAxes.last().zero = zero; }
 
         // plot background
         void setBackgroundColor(QColor);

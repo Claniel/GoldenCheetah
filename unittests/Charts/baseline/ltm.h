@@ -5,9 +5,14 @@
 // The proof for M8, see 11.4 of CHARTING.md: every curve of every LTM chart in the repository as a formula, beside what
 // LTM works out for it. Included by baseline.cpp.
 
+#include "ChartKinds.h"
+#include "ChartOptions.h"
+#include "LTMConvert.h"
 #include "LTMPlot.h"
+#include "LTMWindow.h"
 #include "Measures.h"
 #include "RideFileCache.h"
+#include "SearchFilterBox.h"
 #include "UserChartData.h"
 
 READER(LTMCurveData, LTMData, &LTMPlot::createCurveData)
@@ -16,103 +21,49 @@ namespace {
 
 struct LtmCurve { QString chart; MetricDetail detail; };
 
-// what a formula calls a metric, or nothing if it can't
-QString formulaName(const DataFilter &known, const QString &symbol)
+// what a curve is converted to, run for a period
+struct Converted
 {
-    const RideMetric *metric = RideMetricFactory::instance().rideMetric(symbol);
-    const QString name = metric ? metric->internalName().replace(" ", "_") : QString();
-    return known.rt.lookupMap.value(name) == symbol ? QString(name).remove("&#8482;") : QString(); // the parser knows BikeScore without its sign
-}
-
-// the program that gives what a curve does, one value for each period, or why there is none
-QString ltmProgram(const DataFilter &known, const MetricDetail &m, const QString &period, QString &why)
-{
-    const bool ramp = m.uunits == "Ramp";
-    const QString filter = m.datafilter.startsWith("filter:") ? m.datafilter.mid(7).trimmed() : QString();
-    if (m.datafilter.startsWith("search:") && !m.datafilter.mid(7).trimmed().isEmpty()) { why = "a search"; return ""; }
-    const auto filtered = [&](const QString &y) { return filter.isEmpty() ? y : QString("activities(\"%1\", %2)").arg(QString(filter).replace("\"", "\\\""), y); };
-    const auto simple = [&](const QString &y) { return "{ y { " + filtered(y) + "; } }"; };
-
-    switch (m.type) {
-    case METRIC_DB: {
-        const QString name = formulaName(known, m.symbol);
-        if (name.isEmpty()) { why = "no name in formulas"; return ""; }
-        const bool seconds = m.metric && m.metric->units(true) == "seconds";
-        return simple(QString("trend(%1, %2)%3").arg(name, period, seconds ? "/3600" : ""));
-    }
-    case METRIC_PM:
-    case METRIC_STRESS: {
-        static const QStringList series { "sts", "lts", "sb", "rr" };
-        QString symbol = m.symbol, of = series.value(m.stressType % 4), kind = QStringList({ "", ", planned", ", expected" }).value(m.stressType / 4);
-        if (m.type == METRIC_PM) {
-            for (const char *which : { "planned_", "expected_" }) if (symbol.startsWith(which)) { kind = QString(", ") + QString(which).chopped(1); symbol = symbol.mid(qstrlen(which)); }
-            of = symbol.endsWith("sts") || symbol.endsWith("atl") ? "sts" : symbol.endsWith("sb") ? "sb" : symbol.endsWith("lr") ? "rr" : "lts";
-            static const QList<QPair<QString, QString>> scores { { "skiba", "skiba_bike_score" }, { "antiss", "antiss_score" }, { "atiss", "atiss_score" }, { "coggan", "coggan_tss" }, { "daniels", "daniels_points" },
-                { "trimp", "trimp_points" }, { "work", "total_work" }, { "cp_", "skiba_cp_exp" }, { "wprime", "skiba_wprime_exp" }, { "distance", "total_distance" }, { "triscore", "triscore" } };
-            for (const auto &score : scores) if (symbol.startsWith(score.first)) { symbol = score.second; break; }
+    Converted(Context *context, UserChart *chart, const MetricDetail &m, const QString &period, const std::optional<FilterSet> &only = std::nullopt) : context(context), chart(chart)
+    {
+        can = LTMConvert::curve(context, m, series, why);
+        shared.declared = FormulaParameters::in(ChartKind::find("trend", true).make().parameters);
+        shared.values.insert("$group", period);
+        if (!can) return;
+        data.reset(new UserChartData(context, chart, series.string1, true, shared, series.values));
+        // as UserChart::compute() does
+        if (only) data->rt->only = only;
+        if (!series.filter.isEmpty()) {
+            if (!only) data->rt->only = DataFilter::filtersOf(context);
+            data->rt->only->addFilter(true, SearchFilterBox::matches(context, series.filter));
         }
-        const QString name = formulaName(known, symbol);
-        if (name.isEmpty()) { why = "no name in formulas"; return ""; }
-        return simple(QString("trend(pmc(%1, %2%3), pmc(%1, date), %4, %5)").arg(name, of, kind, period, ramp ? "sum" : "average"));
     }
-    case METRIC_ESTIMATE: {
-        static const QHash<int, QString> which { { ESTIMATE_WPRIME, "w'" }, { ESTIMATE_CP, "cp" }, { ESTIMATE_FTP, "ftp" }, { ESTIMATE_PMAX, "pmax" }, { ESTIMATE_EI, "ei" }, { ESTIMATE_VO2MAX, "vo2max" } };
-        const QString of = m.estimate == ESTIMATE_BEST ? QString::number(m.estimateDuration * m.estimateDuration_units) : which.value(m.estimate);
-        const QString kg = m.wpk ? ", perkg" : "";
-        const QString get = QString("v <- %1; d <- %2; n <- length(v);").arg(filtered("estimates(" + m.model + ", " + of + kg + ")"), filtered("estimates(" + m.model + ", date" + kg + ")"));
-        // it has the first and the last day of each
-        if (period == "day") return "{ finalise { " + get + " days <- trend(date, day); at <- sapply(days, lowerbound(d, x)); at <- at + bool(at<0)*(n+1); v <- c(v, 0); d <- c(d, 0); "
-                                    "is <- bool(d[at]=days) + bool(at-2*floor(at/2)=1); } y { v[at]*bool(is>0); } }";
-        return "{ finalise { " + get + " first <- seq(0, n-2, 2); } y { trend(v[first], d[first], " + period + ", average); } }";
-    }
-    case METRIC_BEST: {
-        const QString series = RideFile::symbolForSeries(m.series);
-        const int secs = m.duration * m.duration_units;
-        return simple(QString("trend(bests(%1, %2), bests(date), %3, peak)").arg(series).arg(secs).arg(period));
-    }
-    case METRIC_FORMULA: {
-        QString own = m.formula.trimmed();
-        if (!own.endsWith(";") && !own.endsWith("}")) own += "\n;";
-        // one that is a block already can't be in another
-        DataFilter formula(NULL, known.context, m.formula);
-        if (!formula.root() || formula.root()->type != Leaf::Compound) own = "{ " + own + " }";
-        const QString rule = Trend::rules().value(m.formulaType);
-        const QString seconds = m.uunits == "seconds" ? "/3600" : "";
-        // the rule for an average leaves out zeros, as LTM does
-        // names of our own, that the formula does not use
-        QString our = "ltm_";
-        while (own.contains(our, Qt::CaseInsensitive) || filter.contains(our, Qt::CaseInsensitive)) our += "_";
-        const QString xx = our + "x", yy = our + "y", ww = our + "w", n = our + "n", v = our + "v";
-        return "{ init { " + xx + " <- 0; " + yy + " <- 0; " + ww + " <- 0; " + n + " <- 0; } value " + own + " "
-               "activity { " + "if (" + (filter.isEmpty() ? "1" : filter) + ") { " + xx + "[" + n + "] <- Date; " + v + " <- value(); " + yy + "[" + n + "] <- " + v + seconds + "; " + ww + "[" + n + "] <- Duration*bool(" + v + "<>0); " + n + " <- " + n + "+1; } } "
-               "y { " + n + " > 0 ? " + (rule == "runningtotal" ? "cumsum(trend(" + yy + ", " + xx + ", " + period + ", sum))" : "trend(" + yy + ", " + xx + ", " + period + ", " + rule + ", " + ww + ")") + " : 0; } }";
-    }
-    case METRIC_D_MEASURE: {
-        // by its place in the list, as it is saved
-        QString group, field;
-        if (Context *context = known.context) {
-            group = context->athlete->measures->getGroupSymbols().value(m.measureGroup);
-            field = context->athlete->measures->getFieldSymbols(m.measureGroup).value(m.measureField);
-        }
-        return QString("{ y { trend(measures(\"%1\", \"%2\", readings, units), measures(\"%1\", \"date\", readings), %3, average); } }").arg(group, field, period);
-    }
-    case METRIC_BANISTER: {
-        const QString load = formulaName(known, m.symbol), perf = formulaName(known, m.perfSymbol.isEmpty() ? "power_index" : m.perfSymbol);
-        if (load.isEmpty() || perf.isEmpty()) { why = "no name in formulas"; return ""; }
-        return QString("{ y { trend(banister(%1, %2, %3), banister(%1, %2, date), %4, average); } }").arg(load, perf, QStringList({ "shortload", "longload", "perf", "cp" }).value(m.stressType), period);
-    }
-    case METRIC_PERFORMANCE: {
-        const QString kinds = QString(m.tests ? ", tests" : "") + (m.perfs ? ", weekly" : "") + (m.submax ? ", submaximal" : "");
-        return simple(QString("trend(performances(index%1), performances(date%1), %2, average)").arg(kinds, period));
-    }
-    default: why = "type " + QString::number(m.type); return "";
-    }
-}
+    QStringList errors() const { return data->program->getErrors(); }
 
-QList<LtmCurve> ltmCurves()
+    // a time is in seconds, for an axis of times, and in LTM it was in hours
+    QVector<double> run(RideItem *ride, const DateRange &range)
+    {
+        data->compute(ride, Specification(), range);
+        QVector<double> y = data->y.asNumeric();
+        const FormulaParameters own { FormulaParameters::in(series.string1), series.values };
+        const FormulaParameter *of = ChartNames::subject(own);
+        if (of && ChartNames::isTime(of->kind, of->allowed(series.values.value(of->name)).toString())) for (double &v : y) v /= 3600;
+        return y;
+    }
+
+    Context *context;
+    UserChart *chart;
+    GenericSeriesInfo series;
+    FormulaParameters shared;
+    std::unique_ptr<UserChartData> data;
+    bool can;
+    QString why;
+};
+
+// every LTM chart in the repository, those we ship first
+QList<QPair<QString, LTMSettings>> ltmCharts()
 {
-    QList<LtmCurve> curves;
-    QSet<QString> seen;
+    QList<QPair<QString, LTMSettings>> charts;
     const QString repo = qEnvironmentVariable("GC_BASELINE_REPO");
     QStringList files;
     // those we ship first, so that the others are only what they add
@@ -130,20 +81,130 @@ QList<LtmCurve> ltmCurves()
             int version;
             const int count = countCurves(bytes, version);
             if (count < 1 || count > 50 || version > LTM_VERSION_NUMBER) continue;
-            const LTMSettings settings = decode(bytes);
-            for (const MetricDetail &m : settings.metrics) {
-                const bool pd = m.type == METRIC_ESTIMATE;
-                const QString key = QStringList({ QString::number(m.type), m.symbol, m.uunits == "Ramp" ? "Ramp" : "", m.type == METRIC_FORMULA ? m.formula + QString::number(m.formulaType) : "", m.datafilter,
-                    m.type == METRIC_BEST ? QString("%1 %2 %3").arg(m.duration).arg(m.duration_units).arg(m.series) : "", pd ? m.model + QString(" %1 %2 %3").arg(m.estimate).arg(m.wpk).arg(m.estimateDuration) : "",
-                    m.type == METRIC_STRESS || m.type == METRIC_BANISTER ? QString::number(m.stressType) : "", m.type == METRIC_D_MEASURE ? QString("%1/%2").arg(m.measureGroup).arg(m.measureField) : "",
-                    m.curveStyle == QwtPlotCurve::Steps ? "bars" : "" }).join("|");
-                if (seen.contains(key)) continue;
-                seen << key;
-                curves << LtmCurve { QFileInfo(f).fileName() + " " + settings.name, m };
-            }
+            charts << qMakePair(QFileInfo(f).fileName(), decode(bytes));
+        }
+    }
+    return charts;
+}
+
+QList<LtmCurve> ltmCurves()
+{
+    QList<LtmCurve> curves;
+    QSet<QString> seen;
+    for (const auto &chart : ltmCharts()) {
+        const LTMSettings &settings = chart.second;
+        for (const MetricDetail &m : settings.metrics) {
+            const bool pd = m.type == METRIC_ESTIMATE;
+            const QString key = QStringList({ QString::number(m.type), m.symbol, m.uunits == "Ramp" ? "Ramp" : "", m.type == METRIC_FORMULA ? m.formula + QString::number(m.formulaType) : "", m.datafilter,
+                m.type == METRIC_BEST ? QString("%1 %2 %3").arg(m.duration).arg(m.duration_units).arg(m.series) : "", pd ? m.model + QString(" %1 %2 %3").arg(m.estimate).arg(m.wpk).arg(m.estimateDuration) : "",
+                m.type == METRIC_STRESS || m.type == METRIC_BANISTER ? QString::number(m.stressType) : "", m.type == METRIC_D_MEASURE ? QString("%1/%2").arg(m.measureGroup).arg(m.measureField) : "",
+                m.curveStyle == QwtPlotCurve::Steps ? "bars" : "" }).join("|");
+            if (seen.contains(key)) continue;
+            seen << key;
+            curves << LtmCurve { chart.first + " " + settings.name, m };
         }
     }
     return curves;
+}
+
+// whole charts, saved and loaded again as a layout does, and drawn
+void testConverted(MainWindow *, Context *context, const DateRange &range, const QStringList &some, Results &results)
+{
+    const auto open = [&](UserChart &chart, const QString &settings) {
+        chart.resize(900, 500);
+        chart.show();
+        chart.applySettings(settings);
+        chart.setDateRange(range);
+        settle(50);
+    };
+    int charts = 0, curves = 0, drawn = 0;
+    QStringList without, lost, undated;
+    for (const auto &one : ltmCharts()) {
+        GenericChartInfo info, info2;
+        QList<GenericSeriesInfo> all, all2;
+        QList<GenericAxisInfo> axes;
+        without << LTMConvert::chart(context, one.second, info, all, axes);
+        const QString saved = UserChart::write(info, all, axes);
+        UserChart::read(saved, info2, all2, axes);
+        if (UserChart::write(info2, all2, axes) != saved || all.count() != all2.count()) lost << one.second.name;
+        charts++;
+        curves += all.count();
+        if (one.first != "home-perspectives.xml") continue;
+
+        UserChart chart(NULL, context, true);
+        open(chart, saved);
+        for (const ChartEngine::AxisSpec &a : engines(&chart).value(0).scene()->spec().axes) if (!a.vertical && a.kind != ChartEngine::AxisSpec::Date && (a.kind != ChartEngine::AxisSpec::Category || a.categories.value(0).toInt() > 40000)) undated << one.second.name;
+        for (const GenericSeriesInfo &series : (chart.*get(UserChartSeries()))) drawn += series.yseries.count() > 0;
+        const QString name = QString("ltm-%1-").arg(charts, 2, 10, QChar('0'));
+        chart.grab().save(out.filePath(name + "now.png"));
+
+        LTMWindow was(context);
+        was.resize(900, 500);
+        was.show();
+        was.applySettings(one.second);
+        was.setProperty("bin", one.second.groupBy - 1);
+        was.setProperty("legend", one.second.legend);
+        was.setProperty("dateRange", QVariant::fromValue<DateRange>(range));
+        was.refreshPlot();
+        settle(50);
+        was.grab().save(out.filePath(name + "was.png"));
+        fprintf(stderr, "CONVERTED %s %s\n", name.toUtf8().constData(), one.second.name.toUtf8().constData());
+    }
+    results.check("every LTM chart is converted, saved and loaded again", charts > 50 && lost.isEmpty(), QString("%1 charts, %2 curves, lost: %3").arg(charts).arg(curves).arg(lost.join(", ")));
+    results.check("and none of their curves is left out", without.isEmpty(), without.join("; "));
+    results.check("they have dates along them", undated.isEmpty(), undated.join("; "));
+    results.check("they have something to show", drawn > 20, QString::number(drawn));
+
+    // the filter that a curve has of its own, with that of the sidebar and without
+    LTMSettings settings;
+    settings.groupBy = LTM_WEEK;
+    const QStringList filters { "", "filter:Distance > 40", "search:Swim" };
+    for (const QString &filter : filters) {
+        MetricDetail m;
+        m.type = METRIC_DB;
+        m.symbol = "total_distance";
+        m.uname = "Distance";
+        m.uunits = "km";
+        m.datafilter = filter;
+        settings.metrics << m;
+    }
+    GenericChartInfo info;
+    QList<GenericSeriesInfo> all;
+    QList<GenericAxisInfo> axes;
+    LTMConvert::chart(context, settings, info, all, axes);
+    // which the dialog of a curve keeps, and can take away
+    {
+        GenericSeriesInfo series = all[2];
+        const auto edit = [&](const QString &filter) {
+            EditUserSeriesDialog dialog(context, true, series, FormulaParameters());
+            SearchFilterBox *box = dialog.findChild<SearchFilterBox*>();
+            if (!box) return QString("no box");
+            if (!filter.isNull()) box->setFilter(filter);
+            dialog.okClicked();
+            return series.filter;
+        };
+        const QString kept = edit(QString()), changed = edit("filter:Distance > 10"), none = edit("filter:");
+        results.check("the filter of a curve is in its dialog", kept == filters[2] && changed == "filter:Distance > 10" && none == "", QStringList({ kept, changed, none }).join(" | "));
+    }
+    const RideMetric *distance = RideMetricFactory::instance().rideMetric("total_distance");
+    for (bool sidebar : { false, true }) {
+        context->ishomefiltered = sidebar;
+        context->homeFilters = sidebar ? some : QStringList();
+        UserChart chart(NULL, context, true);
+        open(chart, UserChart::write(info, all, axes));
+        QStringList wrong;
+        for (int i=0; i<filters.count(); i++) {
+            const QStringList pass = SearchFilterBox::matches(context, filters[i]);
+            double want = 0, got = 0;
+            for (RideItem *item : context->athlete->rideCache->rides())
+                if (range.pass(item->dateTime.date()) && pass.contains(item->fileName) && (!sidebar || some.contains(item->fileName))) want += item->getForSymbol(distance->symbol(), true);
+            for (double v : (chart.*get(UserChartSeries())).value(i).yseries) got += v;
+            if (!want || std::abs(want - got) > 0.01) wrong << QString("%1: %2 not %3").arg(filters[i]).arg(got).arg(want);
+        }
+        results.check(QString("a curve has a filter of its own, or a search%1").arg(sidebar ? ", with that of the sidebar" : ""), wrong.isEmpty(), wrong.join("; "));
+    }
+    context->ishomefiltered = false;
+    context->homeFilters.clear();
 }
 
 void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &results)
@@ -179,7 +240,6 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
     DateRange range = whole;
     LTMSettings settings, *was = plot->*get(LTMPlotSettings());
     plot->*get(LTMPlotSettings()) = &settings;
-    DataFilter known(NULL, context);
     UserChart chart(NULL, context, true);
 
     static const QHash<int, QString> types { { 1, "metric" }, { 2, "PMC" }, { 5, "best" }, { 6, "estimate" }, { 7, "stress" }, { 8, "formula" }, { 9, "measure" }, { 10, "performance" }, { 11, "banister" } };
@@ -257,8 +317,10 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
             }
 
             Tally &tally = tallies[type];
-            QString why, line = QString("%1\t%2\t%3\t%4\t").arg(type, period.name, m.uname.isEmpty() ? m.symbol : m.uname, curve.chart);
-            const QString program = ltmProgram(known, m, period.name, why);
+            QString line = QString("%1\t%2\t%3\t%4\t").arg(type, period.name, m.uname.isEmpty() ? m.symbol : m.uname, curve.chart);
+            const std::optional<FilterSet> only = sidebar ? std::optional<FilterSet>(FilterSet(true, some)) : std::nullopt;
+            Converted data(context, &chart, m, period.name, only);
+            QString why = data.why;
             QMap<int, double> want;
             for (int i=0; i<=n && i<x.count(); i++) if (y[i]) want[int(x[i])] = y[i];
             if (m.type == METRIC_D_MEASURE) {
@@ -273,27 +335,23 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
                 }
                 for (auto i = all.constBegin(); i != all.constEnd(); ++i) want[i.key()] = std::accumulate(i->begin(), i->end(), 0.0) / i->count();
             }
-            if (!program.isEmpty()) {
-                UserChartData data(context, &chart, program, true);
-                if (data.program->getErrors().count()) {
+            if (data.can) {
+                if (data.errors().count()) {
                     // some in test/charts are of a language long gone
                     if (m.type == METRIC_FORMULA && want.isEmpty() && DataFilter(NULL, context, m.formula).getErrors().count()) tally.neither++;
                     else tally.wrong << line.simplified() + " can't be read";
-                    why = "ERROR\t" + QString("LTM %1 points, %2: ").arg(want.count()).arg(m.type == METRIC_FORMULA && DataFilter(NULL, context, m.formula).getErrors().count() ? "nor can LTM" : "but LTM can") + data.program->getErrors().join("; ").simplified() + " IN " + program.simplified();
+                    why = "ERROR\t" + QString("LTM %1 points, %2: ").arg(want.count()).arg(m.type == METRIC_FORMULA && DataFilter(NULL, context, m.formula).getErrors().count() ? "nor can LTM" : "but LTM can") + data.errors().join("; ").simplified() + " IN " + data.series.string1.simplified();
                 } else {
-                    // as a chart that is new or converted has it, see UserChart::refresh()
-                    if (sidebar) data.rt->only = FilterSet(true, some);
                     // the first may work out something that is kept
-                    data.compute(ride, Specification(), range);
+                    data.run(ride, range);
                     // but the program is a new one each time that a chart is drawn, so nothing that is in it counts
                     timer.restart();
-                    UserChartData again(context, &chart, program, true);
-                    if (sidebar) again.rt->only = FilterSet(true, some);
-                    again.compute(ride, Specification(), range);
+                    Converted again(context, &chart, m, period.name, only);
+                    again.run(ride, range);
                     const double now = timer.nsecsElapsed() / 1e6;
                     took[type].first += old;
                     took[type].second += now;
-                    const QVector<double> got = data.y.asNumeric();
+                    const QVector<double> got = data.run(ride, range);
                     int differ = 0, some = 0, inside = 0;
                     double worst = 0;
                     QString first;
@@ -339,11 +397,8 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
         QVector<double> x, y;
         int n = -1;
         (plot->*get(LTMCurveData()))(context, &settings, m, x, y, n, false);
-        QString why;
-        UserChartData data(context, &chart, ltmProgram(known, m, "day", why), true);
-        data.compute(ride, Specification(), range);
+        const QVector<double> got = Converted(context, &chart, m, "day").run(ride, range);
         GlobalContext::context()->useMetricUnits = true;
-        const QVector<double> got = data.y.asNumeric();
         int same = 0, other = 0;
         for (int i=0; i<=n && i<x.count(); i++) if (const double v = got.value(int(x[i]))) (std::abs(v - y[i]) < 1e-6 && v > 80 ? same : other)++;
         results.check("a measure is in the units of the user, as in LTM", same > 50 && !other, QString("%1 same, %2 not").arg(same).arg(other));
@@ -356,15 +411,14 @@ void testLTM(MainWindow *window, Context *context, RideItem *ride, Results &resu
             m.type = METRIC_FORMULA;
             m.formula = formula;
             m.formulaType = RideMetric::Total;
-            QString why;
-            UserChartData data(context, &chart, ltmProgram(known, m, "week", why), true);
-            data.compute(ride, Specification(), range);
-            errors = data.program->getErrors().join("; ");
-            return data.y.asNumeric();
+            Converted data(context, &chart, m, "week");
+            errors = data.errors().join("; ");
+            return data.run(ride, range);
         };
         const QVector<double> plain = weekly("Distance * 2"), clash = weekly("{ n <- 2; v <- Distance; xx <- 5; ltm_n <- 7; v * n; }");
         results.check("a formula can use the names of the program around it", plain.count() > 20 && plain == clash, QString("%1 and %2, %3").arg(plain.count()).arg(clash.count()).arg(errors));
     }
+    testConverted(window, context, range, some, results);
     // but one that was saved before has the numbers it had
     const auto pmcOf = [&](bool says) {
         UserChartData data(context, &chart, "{ y { pmc(TriScore, lts); } }", true);
@@ -447,7 +501,6 @@ void timeHistory(MainWindow *window, Context *context, RideItem *ride, Results &
     settings.specification.setDateRange(range);
     settings.groupBy = LTM_WEEK;
     plot->*get(LTMPlotSettings()) = &settings;
-    DataFilter known(NULL, context);
     UserChart chart(NULL, context, true);
 
     QMap<QString, QList<MetricDetail>> charts;
@@ -539,11 +592,8 @@ void timeHistory(MainWindow *window, Context *context, RideItem *ride, Results &
 
                 timer.restart();
                 for (const MetricDetail &m : settings.metrics) {
-                    QString why;
-                    UserChartData data(context, &chart, ltmProgram(known, m, "week", why), true);
-                    if (sidebar) data.rt->only = FilterSet(true, some);
-                    data.compute(ride, Specification(), range);
-                    if (data.program->getErrors().count() || !data.y.asNumeric().count()) results.check(c.key() + " " + m.symbol + " has values", false, why + data.program->getErrors().join(" "));
+                    Converted data(context, &chart, m, "week", sidebar ? std::optional<FilterSet>(FilterSet(true, some)) : std::nullopt);
+                    if (!data.can || data.errors().count() || !data.run(ride, range).count()) results.check(c.key() + " " + m.symbol + " has values", false, data.why + (data.can ? data.errors().join(" ") : ""));
                 }
                 now << timer.nsecsElapsed() / 1e6;
                 if (!again) first = now[0];

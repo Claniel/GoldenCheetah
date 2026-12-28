@@ -1,7 +1,7 @@
 # Review of the charting change (#4984), 26 December 2026
 
 What the reviews of `dafab4c21..29ce941fb` found (207 files), what was done about each, and what nobody has read yet.
-**Closed on 28 December 2026.** Two more reviews looked at what was done (section 9), and what they recommended before M8 is done. What is left has its place in the plan: A21, T5, T33 and T34 in M8, V79 and S34 in M9, S13, S33, D3, D5, D6, D10, V72, A2 and A15 in M11, and D9 in M13. V16 is #4998.
+**Closed on 28 December 2026.** Two more reviews looked at what was done (section 9), and what they recommended before M8 is done. What is left has its place in the plan: T33 and T34 in M8, V79 and S34 in M9, S13, S33, D3, D5, D6, D10, V72, A2 and A15 in M11, and D9 in M13. V16 is #4998.
 The change is not finished while anything here is **Open**. Do not delete anything. An item is only closed when section 7 says what was
 done, in which commit, and which check covers it, or that none does (asked for by Mark, 26 December 2026).
 Every item was to be resolved before the rest of M8 (decided by Mark, 26 December 2026). The next reviews have an inventory like this one, see 11.2 of the plan. Sections 1 to 5 are what was found, 6 what has not been read, 7 what was done, 8 where each commit went, and 9 the last look before M8.
@@ -184,7 +184,7 @@ charts), one of the architecture, one of the tests, and two for code that the co
 | A18 | `GcChartWindow::shippedChart()` and `chartPropertiesFromFile()` both read a `.gchart` | Leave: the first is the code that was in `Overview`, now shared, and the second only knows properties that are text |
 | A19 | The table in 11.4 of the plan that M8 is to be built from names `chartFilter()`, which is gone | Fixed |
 | A20 | *Bests tile: form is that of all training* is a commit of the PR that a later one undoes, see V2 | Fixed |
-| A21 | `ltmProgram()`, which the converter is to start from, has names in it that the user's formula may use too (`n`, `v`), has nothing for a curve with a `search:`, and divides seconds by 3600 where an axis of times would do | With M8. The names are done, and a formula that is a block. `search:` and the axis of times are left |
+| A21 | `ltmProgram()`, which the converter is to start from, has names in it that the user's formula may use too (`n`, `v`), has nothing for a curve with a `search:`, and divides seconds by 3600 where an axis of times would do | Fixed: `LTMConvert`. A curve has a filter of its own, which may be a search |
 | A22 | V71 has to be the first commit of M8, for formulas and LTM alike, while there is an LTM to compare with | Fixed, first in M8 |
 | A23 | The commits in section 7 are only in the repository of the author, so others can read what was done but not each change by itself | Leave: tags of working commits are not pushed (11.2 of the plan). A copy is kept with the notes |
 | A24 | It did not build on Windows, where `near` is a macro of the system's headers, nor on Linux, where `MainWindow` still set `gl_major`, which had gone with the old page. Found by AppVeyor, 28 December 2026, and not by any review | Fixed |
@@ -197,7 +197,7 @@ charts), one of the architecture, one of the tests, and two for code that the co
 | T2 | A type of curve passed when one of its curves did, whichever way it was filtered | Fixed |
 | T3 | Times were of a chart that had been drawn already, and of half a year | Fixed: `^history$`, for an athlete with thousands of activities |
 | T4 | No range started in the middle of a week | Fixed |
-| T5 | `ltmProgram()` is only in the test | With LTM: the test has to use the converter |
+| T5 | `ltmProgram()` is only in the test | Fixed: the test uses `LTMConvert` |
 | T6 | The filter of the sidebar is set by the test, and not through a chart | Fixed for `pmc()` |
 | T7 | Nothing checks `trend()` with a filter on the page | Fixed |
 | T8 | ChartTest has one activity a day, all rides at 09:00, one year, no plan, no seasons, metric units and a sample each second | Fixed |

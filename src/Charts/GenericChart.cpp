@@ -436,7 +436,7 @@ GenericChart::describe(const QList<GenericSeriesInfo> &all, QVector<Column::Hand
         const GenericAxisInfo &info = newAxes[index];
 
         // -1 if not passed, for all of these
-        axis.zero = false;
+        axis.zero = info.zero;
         if (info.minx != -1 && std::isfinite(info.minx)) axis.from = info.minx;
         if (info.maxx != -1 && std::isfinite(info.maxx)) axis.to = info.maxx;
         if (axis.vertical && (info.align == 1 || info.align == 3)) axis.opposite = info.align == 3;

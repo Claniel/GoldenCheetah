@@ -71,9 +71,12 @@ class UserChart : public QWidget {
         UserChartSettings *settingsTool() { return settingsTool_; }
 
         // for read and write of settings via chart properties
-        QString settings() const;
+        QString settings() const { return write(chartinfo, seriesinfo, axisinfo); }
         void applySettings(QString);
+        static QString write(const GenericChartInfo &chart, const QList<GenericSeriesInfo> &series, const QList<GenericAxisInfo> &axes);
         static void read(const QString &settings, GenericChartInfo &chart, QList<GenericSeriesInfo> &series, QList<GenericAxisInfo> &axes);
+
+        static QList<GenericAxisInfo> axesOf(const QList<GenericSeriesInfo> &series, const QList<GenericAxisInfo> &axes, bool rangemode);
 
         Perspective *getPerspective() const { return perspective_; }
         void setPerspective(Perspective *x) { perspective_ = x; }
@@ -160,6 +163,8 @@ class UserChart : public QWidget {
             QColor color;
         };
         void compute(GenericSeriesInfo &series, const Subject &subject);
+        const QStringList &matching(Context *athlete, const QString &filter);
+        QHash<QPair<Context*, QString>, QStringList> matched; // by the filters of the series, only while it is drawn
         QString sliceColor(const GenericSeriesInfo &series, int i, int count) const;
         static void place(GenericSeriesInfo &series, const QVector<int> &at, int count, bool part);
         QStringList categories(const GenericSeriesInfo &series, const GenericAxisInfo &axis) const;
@@ -364,6 +369,7 @@ class EditUserSeriesDialog : public QDialog
         DataFilterEdit *program;
         QLabel *errors;
 
+        SearchFilterBox *filter; // in trends
         QComboBox *draw, *aggregate;
         QComboBox *line, *symbol;
         QDoubleSpinBox *size;
@@ -411,7 +417,7 @@ class EditUserAxisDialog : public QDialog
         QLineEdit *axisname;
         QComboBox *axistype;
         QCheckBox *log, *visible;
-        QCheckBox *fixed;
+        QCheckBox *fixed, *zero;
         QDoubleSpinBox *min, *max;
         ColorButton *axiscolor;
         QLineEdit *categories;

@@ -5729,17 +5729,20 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
                 return result(trend.values());
             }
 
-            Specification spec = df->activities(m->context, s, d);
+            const QString symbol = *(leaf->fparms[0]->lvalue.n);
 
+            // the dates of a range that has both ends are the same whatever is in it
             QVector<RideItem*> rides;
-            foreach (RideItem *ride, m->context->athlete->rideCache->rides()) {
-                if (!s.pass(ride) || !spec.pass(ride)) continue;
-                rides << ride;
-                until(ride->dateTime.date());
+            if (symbol != "date" || !from.isValid() || !to.isValid()) {
+                Specification spec = df->activities(m->context, s, d);
+                foreach (RideItem *ride, m->context->athlete->rideCache->rides()) {
+                    if (!s.pass(ride) || !spec.pass(ride)) continue;
+                    rides << ride;
+                    until(ride->dateTime.date());
+                }
             }
 
             Periods periods(kind, from, to);
-            const QString symbol = *(leaf->fparms[0]->lvalue.n);
             if (symbol == "date") {
                 QVector<double> starts(periods.count());
                 for (int i=0; i<starts.count(); i++) starts[i] = kind == Periods::TimeOfDay ? i : earliest.daysTo(periods.start(i));
