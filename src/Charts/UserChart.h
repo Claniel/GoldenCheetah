@@ -375,7 +375,9 @@ class EditUserSeriesDialog : public QDialog
         QDoubleSpinBox *size;
         ColorButton *color;
         QSpinBox *opacity;
-        QCheckBox *fill, *legend, *datalabels, *skipzeros;
+        QCheckBox *fill, *legend, *datalabels, *skipzeros, *gaps, *peaks, *hidden;
+        QComboBox *trendline;
+        QSpinBox *highest, *lowest, *outliers;
 
         QPushButton *okButton, *cancelButton, *moreButton, *formulaButton, *ownButton;
 

@@ -142,6 +142,14 @@ class GenericSeriesInfo {
         QString nameis, xis, yis;
         bool colorfollows = false, drawfollows = false;
         bool skipzeros = false; // when it is a line
+        bool gaps = false; // where those zeros were, rather than a line across
+        bool hidden = false; // until it is clicked on the legend
+
+        // what is drawn on top of it
+        enum TrendLine { NoTrend, Linear, Quadratic, Moving, Mean };
+        int trendline = NoTrend;
+        int highest = 0, lowest = 0, outliers = 0; // how many are marked
+        bool peaks = false; // the highest and lowest are only of peaks and troughs
         bool barlabels = false; // datalabels are over bars too. They were not once, so a chart may have them ticked and show none
 };
 

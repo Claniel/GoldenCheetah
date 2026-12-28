@@ -35,6 +35,9 @@ called(const DataFilter &known, const QString &symbol)
     return known.rt.lookupMap.value(name) == symbol ? QString(name).remove("&#8482;") : QString(); // the parser knows BikeScore without its sign
 }
 
+// a time was in hours
+static QString axisOf(const QString &units) { return units == "seconds" ? RideMetric::tr("hours") : units; }
+
 // with the dates of the periods, which is the same for all
 static QString
 program(const QString &y, const QString &before = QString())
@@ -200,7 +203,7 @@ LTMConvert::curve(Context *context, const MetricDetail &m, GenericSeriesInfo &se
         series.name = name;
         series.nameis = "";
     }
-    if (series.yis.isEmpty()) series.yname = m.uunits == "seconds" ? RideMetric::tr("hours") : m.uunits.isEmpty() ? series.name : m.uunits;
+    if (series.yis.isEmpty()) series.yname = m.uunits.isEmpty() ? series.name : axisOf(m.uunits);
 
     // and how it is drawn. A line never had the periods with nothing in them
     series.colorfollows = series.drawfollows = false;
@@ -211,6 +214,22 @@ LTMConvert::curve(Context *context, const MetricDetail &m, GenericSeriesInfo &se
     series.fill = m.fillCurve && series.draw == GC_CHART_LINE;
     series.datalabels = series.barlabels = m.labels;
     series.skipzeros = true;
+    series.gaps = m.ignoreZeros || m.type == METRIC_ESTIMATE || m.type == METRIC_BANISTER || m.type == METRIC_D_MEASURE;
+    if (m.curveStyle == QwtPlotCurve::Dots && m.symbolStyle == QwtSymbol::NoSymbol) { // there is only what is on top of it
+        series.draw = GC_CHART_LINE;
+        series.line = Qt::NoPen;
+    }
+
+    // and what is on top of it
+    static const QHash<int, int> trends { { 1, GenericSeriesInfo::Linear }, { 2, GenericSeriesInfo::Quadratic }, { 3, GenericSeriesInfo::Moving }, { 4, GenericSeriesInfo::Mean } };
+    if (!m.stack) { // there never was anything on those
+        series.trendline = trends.value(m.trendtype, GenericSeriesInfo::NoTrend);
+        series.highest = qMax(0, m.topN);
+        series.lowest = qMax(0, m.lowestN);
+        series.outliers = qMax(0, m.topOut);
+    }
+    series.peaks = m.type == METRIC_STRESS || m.type == METRIC_PM;
+    series.hidden = m.hidden;
     return true;
 }
 
@@ -249,10 +268,17 @@ LTMConvert::chart(Context *context, const LTMSettings &from, GenericChartInfo &c
     }
     chart.type = stacked ? GC_CHART_STACK : GC_CHART_LINE;
 
-    // every y axis had zero on it
+    // Every y axis had zero on it, but for the third and the fourth. There was one for each of the units,
+    // in the order they were drawn, which is those that are stacked from the last to the first and then the others
+    QStringList units;
+    const auto met = [&](const MetricDetail &m) { if (!units.contains(m.uunits)) units << m.uunits; };
+    for (int i=from.metrics.count()-1; i>=0; i--) if (from.metrics[i].stack) met(from.metrics[i]);
+    for (const MetricDetail &m : from.metrics) if (!m.stack) met(m);
+    QStringList fitted;
+    for (const QString &unit : units.mid(2, 2)) fitted << axisOf(unit);
     axes = UserChart::axesOf(all, {}, true);
     for (GenericAxisInfo &axis : axes) {
-        if (axis.orientation == Qt::Vertical) axis.zero = true;
+        if (axis.orientation == Qt::Vertical) axis.zero = !fitted.contains(axis.name);
         else axis.type = from.groupBy == LTM_TOD ? GenericAxisInfo::CONTINUOUS : GenericAxisInfo::DATERANGE;
     }
     return without;

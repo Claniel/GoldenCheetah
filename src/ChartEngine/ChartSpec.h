@@ -64,6 +64,7 @@ struct SeriesSpec
     Change change = Crossfade;              // Morph needs keys in the dataset
     QVector<QColor> colors;                 // of each slice
     bool legend = true;                     // has an entry there
+    bool hidden = false;                    // until it is clicked there
     bool values = false;                    // written beside each sample, or above each bar
     // When several things are compared, whose this is: an id, and its name. The name of the series is then
     // what they have in common. The legend has a row for each subject when there is more than one such name
@@ -80,6 +81,7 @@ struct MarkerSpec
     enum Kind { Level,                      // a line across the chart at a value on an axis
                 Trend,                      // the straight line that fits a series, and its equation
                 Segments,                   // lines between points on a series' axes
+                Points,                     // some of the samples of a series
                 Note,                       // text beside the legend
                 Corner };                   // text in a corner of the plot, below any other there
     QString id, axis;
@@ -90,6 +92,10 @@ struct MarkerSpec
     QString series;                         // hidden when this is
     Qt::PenStyle line = Qt::DashLine;
     QVector<QLineF> segments;
+    double width = 1;                       // of the segments
+    QVector<int> samples;                   // for Points, the first matter most
+    double size = 6;                        // of those
+    bool values = false;                    // written above them, where there is room
     Qt::Alignment corner = Qt::AlignLeft | Qt::AlignTop;
 };
 

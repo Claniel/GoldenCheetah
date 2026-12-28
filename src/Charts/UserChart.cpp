@@ -549,7 +549,10 @@ UserChart::skipZeros(GenericSeriesInfo &series)
     if (!series.skipzeros || GenericChart::barred(series.draw)) return;
     int n = 0;
     for (int i=0; i<series.yseries.count() && i<series.xseries.count(); i++) {
-        if (series.yseries[i] == 0) continue;
+        if (series.yseries[i] == 0) {
+            if (!series.gaps) continue;
+            series.yseries[i] = std::numeric_limits<double>::quiet_NaN();
+        }
         series.xseries[n] = series.xseries[i];
         if (i < series.pointcolors.count()) series.pointcolors[n] = series.pointcolors[i];
         if (i < series.fseries.count()) series.fseries[n] = series.fseries[i];
@@ -786,7 +789,7 @@ UserChart::draw(const QVector<Subject> &subjects)
                     series.fseries.clear();
                     series.dates.clear();
                     for (int i=0; i<count; i++) {
-                        if (std::isnan(y[i])) continue;
+                        if (std::isnan(y[i]) && !series.gaps) continue;
                         series.xseries << i;
                         series.yseries << y[i];
                         if (!from.isEmpty()) series.fseries << from[i];
@@ -1078,6 +1081,13 @@ UserChart::write(const GenericChartInfo &chartinfo, const QList<GenericSeriesInf
         if (series.colorfollows) out << "\"colorfollows\": true, ";
         if (series.drawfollows) out << "\"drawfollows\": true, ";
         if (series.skipzeros) out << "\"skipzeros\": true, ";
+        if (series.gaps) out << "\"gaps\": true, ";
+        if (series.hidden) out << "\"hidden\": true, ";
+        if (series.trendline) out << "\"trendline\": " << series.trendline << ", ";
+        if (series.highest) out << "\"highest\": " << series.highest << ", ";
+        if (series.lowest) out << "\"lowest\": " << series.lowest << ", ";
+        if (series.outliers) out << "\"outliers\": " << series.outliers << ", ";
+        if (series.peaks) out << "\"peaks\": true, ";
         if (series.barlabels) out << "\"barlabels\": true, ";
         if (series.draw) out << "\"draw\": " << series.draw << ", ";
         out << "\"line\": "      << series.line << ", ";
@@ -1187,6 +1197,13 @@ UserChart::read(const QString &x, GenericChartInfo &chartinfo, QList<GenericSeri
         add.drawfollows = series["drawfollows"].toBool();
         add.barlabels = series["barlabels"].toBool();
         add.skipzeros = series["skipzeros"].toBool();
+        add.gaps = series["gaps"].toBool();
+        add.hidden = series["hidden"].toBool();
+        add.trendline = series["trendline"].toInt();
+        add.highest = qBound(0, series["highest"].toInt(), 100);
+        add.lowest = qBound(0, series["lowest"].toInt(), 100);
+        add.outliers = qBound(0, series["outliers"].toInt(), 100);
+        add.peaks = series["peaks"].toBool();
         add.line = series["line"].toInt();
         add.symbol = series["symbol"].toInt();
         add.size = series["size"].toDouble();
@@ -2302,10 +2319,32 @@ EditUserSeriesDialog::EditUserSeriesDialog(Context *context, bool rangemode, Gen
     skipzeros = new QCheckBox(tr("Leave out zeros"), this);
     skipzeros->setToolTip(tr("When it is drawn as a line"));
     mf->addRow("", skipzeros);
+    gaps = new QCheckBox(tr("With a gap in the line"), this);
+    mf->addRow("", gaps);
+    trendline = new QComboBox(this);
+    trendline->addItem(tr("None"), GenericSeriesInfo::NoTrend);
+    trendline->addItem(tr("Linear"), GenericSeriesInfo::Linear);
+    trendline->addItem(tr("Quadratic"), GenericSeriesInfo::Quadratic);
+    trendline->addItem(tr("Moving Average"), GenericSeriesInfo::Moving);
+    trendline->addItem(tr("Average"), GenericSeriesInfo::Mean);
+    mf->addRow(tr("Trend Line"), trendline);
+    const auto many = [&](const QString &label) {
+        QSpinBox *box = new QSpinBox(this);
+        box->setRange(0, 100);
+        mf->addRow(label, box);
+        return box;
+    };
+    highest = many(tr("Mark Highest"));
+    lowest = many(tr("Mark Lowest"));
+    peaks = new QCheckBox(tr("Only peaks and troughs"), this);
+    mf->addRow("", peaks);
+    outliers = many(tr("Mark Outliers"));
     datalabels = new QCheckBox(tr("Show Data Labels"), this);
     mf->addRow("", datalabels);
     legend = new QCheckBox(tr("Show on Legend"), this);
     mf->addRow("", legend);
+    hidden = new QCheckBox(tr("Hidden until clicked there"), this);
+    mf->addRow("", hidden);
     xname = new QLineEdit(this);
     mf->addRow(tr("X units"), xname);
     groupname = new QLineEdit(this);
@@ -2362,6 +2401,17 @@ EditUserSeriesDialog::EditUserSeriesDialog(Context *context, bool rangemode, Gen
     opacity->setValue(series.opacity);
     fill->setChecked(series.fill);
     skipzeros->setChecked(series.skipzeros);
+    gaps->setChecked(series.gaps);
+    gaps->setEnabled(series.skipzeros);
+    connect(skipzeros, &QCheckBox::toggled, gaps, &QWidget::setEnabled);
+    trendline->setCurrentIndex(qMax(0, trendline->findData(series.trendline)));
+    highest->setValue(series.highest);
+    lowest->setValue(series.lowest);
+    peaks->setChecked(series.peaks);
+    outliers->setValue(series.outliers);
+    hidden->setChecked(series.hidden);
+    hidden->setEnabled(series.legend);
+    connect(legend, &QCheckBox::toggled, hidden, &QWidget::setEnabled);
     aggregate->setCurrentIndex(series.aggregateby);
 
     declared(true);
@@ -2487,6 +2537,13 @@ EditUserSeriesDialog::okClicked()
     series.datalabels = datalabels->isChecked();
     series.fill = fill->isChecked();
     series.skipzeros = skipzeros->isChecked();
+    series.gaps = gaps->isChecked();
+    series.trendline = trendline->currentData().toInt();
+    series.highest = highest->value();
+    series.lowest = lowest->value();
+    series.peaks = peaks->isChecked();
+    series.outliers = outliers->value();
+    series.hidden = hidden->isChecked();
     series.aggregateby = static_cast<RideMetric::MetricType>(aggregate->currentIndex());
     original = series;
 

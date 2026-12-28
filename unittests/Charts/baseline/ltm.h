@@ -107,6 +107,119 @@ QList<LtmCurve> ltmCurves()
     return curves;
 }
 
+// what can be drawn on top of a curve, for values that it is known for
+void testOnTop(Context *context, Results &results)
+{
+    using namespace ChartEngine;
+    std::unique_ptr<UserChart> chart;
+    const auto draw = [&](const QString &y, const QString &options, int type = GC_CHART_LINE) -> const ChartSpec& {
+        chart.reset(new UserChart(NULL, context, true));
+        chart->resize(600, 400);
+        chart->show();
+        chart->applySettings(QString("{\"title\":\"T\",\"type\":%1,\"SERIES\":[{\"name\":\"A\",\"xname\":\"x\",\"yname\":\"y\",\"legend\":true,\"line\":1,\"size\":1,\"opacity\":100,\"color\":\"#ff0000\",%2,"
+                                     "\"program\":\"{ x { seq(46000,46019,1); } y { a <- seq(0,19,1); %3; } }\"}]}").arg(type).arg(options, y));
+        chart->setDateRange(DateRange(QDate(2026, 1, 1), QDate(2026, 12, 31)));
+        settle(20);
+        return engines(chart.get()).value(0).scene()->spec();
+    };
+    const auto marker = [](const ChartSpec &spec, MarkerSpec::Kind kind) { for (const MarkerSpec &m : spec.markers) if (m.kind == kind) return m; return MarkerSpec(); };
+    // the furthest that a trend line is from what it should be
+    const auto off = [&](const QString &y, int which, std::function<double(double)> of, int type = GC_CHART_LINE) {
+        const QVector<QLineF> lines = marker(draw(y, QString("\"trendline\":%1").arg(which), type), MarkerSpec::Segments).segments;
+        double most = lines.isEmpty() ? 1e9 : 0;
+        for (const QLineF &l : lines) for (const QPointF &p : { l.p1(), l.p2() }) most = std::max(most, std::abs(p.y() - of(type == GC_CHART_BAR ? p.x() : p.x() - 46000)));
+        return most;
+    };
+    const double linear = off("2*a+3", GenericSeriesInfo::Linear, [](double x) { return 2 * x + 3; }), quadratic = off("a*a-4*a+7", GenericSeriesInfo::Quadratic, [](double x) { return x * x - 4 * x + 7; }),
+                 mean = off("a+1", GenericSeriesInfo::Mean, [](double) { return 10.5; }), moving = off("a*0+6", GenericSeriesInfo::Moving, [](double) { return 6; }),
+                 bars = off("2*a+3", GenericSeriesInfo::Linear, [](double x) { return 2 * x + 3; }, GC_CHART_BAR);
+    results.check("trend lines are where they should be", linear < 1e-6 && quadratic < 1e-6 && mean < 1e-9 && moving < 1e-9 && bars < 1e-6, QString("off by %1 linear, %2 quadratic, %3 average, %4 moving, %5 over bars").arg(linear).arg(quadratic).arg(mean).arg(moving).arg(bars));
+    // one that follows a rise is behind it, but goes up all the way
+    const QVector<QLineF> rise = marker(draw("a+1", "\"trendline\":3"), MarkerSpec::Segments).segments;
+    results.check("a moving average follows", rise.count() == 19 && std::all_of(rise.begin(), rise.end(), [](const QLineF &l) { return l.p2().y() > l.p1().y() && l.p2().y() <= l.p2().x() - 46000 + 1; }), QString::number(rise.count()));
+
+    const QString spiky = "a[5] <- 90; a[12] <- 80; a[13] <- 85; a[16] <- -40; a";
+    const QVector<int> some = marker(draw(spiky, "\"highest\":2,\"lowest\":1"), MarkerSpec::Points).samples, peaks = marker(draw(spiky, "\"highest\":3,\"lowest\":1,\"peaks\":true"), MarkerSpec::Points).samples,
+                       outliers = marker(draw(spiky, "\"outliers\":2"), MarkerSpec::Points).samples, bar = marker(draw(spiky, "\"highest\":2", GC_CHART_BAR), MarkerSpec::Points).samples;
+    const auto list = [](const QVector<int> &v) { QStringList s; for (int i : v) s << QString::number(i); return s.join(","); };
+    results.check("the highest, the lowest and outliers are marked", some == QVector<int>({ 5, 13, 16 }) && peaks.mid(0, 2) == QVector<int>({ 5, 13 }) && !peaks.contains(12) && outliers.contains(5) && bar == QVector<int>({ 5, 13 }),
+                  QStringList({ list(some), list(peaks), list(outliers), list(bar) }).join(" | "));
+
+    const auto missing = [&](const QString &options) {
+        const Column &c = *draw("a[7] <- 0; a[8] <- 0; a+bool(a=0)*0", options).series.value(0).data->column(1);
+        int n = 0;
+        for (int i=0; i<c.count(); i++) n += !std::isfinite(c[i]);
+        return QString("%1 of %2").arg(n).arg(c.count());
+    };
+    const QString left = missing("\"skipzeros\":true"), gap = missing("\"skipzeros\":true,\"gaps\":true");
+    results.check("zeros are left out, or leave a gap", left == "0 of 17" && gap == "3 of 20", left + ", " + gap);
+    const auto hides = [&](const QString &options) { draw("a", options); return engines(chart.get()).value(0).scene()->hidden("A"); };
+    results.check("a curve can be hidden at first", hides("\"hidden\":true") && !hides("\"hidden\":false"));
+}
+
+// How a chart is drawn that is not how LTM draws it: each curve, what is on top of it, and where its axis starts
+QStringList drawnOtherwise(LTMWindow &was, UserChart &now, const LTMSettings &settings, int &compared)
+{
+    using namespace ChartEngine;
+    QStringList wrong;
+    LTMPlot *plot = was.findChild<LTMPlot*>();
+    const Engine engine = engines(&now).value(0);
+    if (!plot) return QStringList("no LTM plot");
+    const ChartSpec &spec = engine.scene()->spec();
+    QList<QwtPlotCurve*> curves;
+    for (QwtPlotItem *item : plot->itemList(QwtPlotItem::Rtti_PlotCurve)) curves << static_cast<QwtPlotCurve*>(item);
+    const auto named = [&](const QString &name) -> QwtPlotCurve* { for (QwtPlotCurve *c : curves) if (c->title().text() == name) return c; return nullptr; };
+
+    QStringList names;
+    for (const MetricDetail &m : settings.metrics) names << m.uname;
+    for (const MetricDetail &m : settings.metrics) {
+        if (names.count(m.uname) > 1) continue; // can't be told apart in LTM
+        const QwtPlotCurve *c = named(m.uname);
+        const SeriesSpec *s = spec.find(m.uname);
+        const auto differs = [&](const QString &what) { wrong << QString("%1, %2: %3").arg(settings.name, m.uname, what); };
+        if (!c || !s) { if (c && c->dataSize() > 1 && c->maxYValue() != 0) differs("is not there"); continue; }
+        compared++;
+
+        const bool line = m.curveStyle == QwtPlotCurve::Lines, bar = m.curveStyle == QwtPlotCurve::Steps || m.curveStyle == QwtPlotCurve::Sticks;
+        const bool symbol = !bar && c->style() != QwtPlotCurve::NoCurve && c->symbol() && c->symbol()->style() != QwtSymbol::NoSymbol;
+        if ((s->type == SeriesSpec::Bar) != bar) differs("bars");
+        if (!bar && (s->line != Qt::NoPen) != line) differs("a line");
+        if (!bar && (s->symbol != Symbol::None) != symbol) differs("symbols");
+        if (engine.scene()->hidden(s->id) == c->isVisible()) differs("hidden");
+        if (!bar && (s->type == SeriesSpec::Area) != m.fillCurve) differs("filled");
+
+        const AxisSpec *axis = spec.axis(s->yaxis);
+        const double unit = axis->kind == AxisSpec::Time ? 3600 : 1;
+        const bool any = s->data->column(s->y)->highest() != 0 || s->data->column(s->y)->lowest() != 0;
+        const double from = plot->axisScaleDiv(c->yAxis()).lowerBound(), start = engine.scene()->range(s->yaxis).from / unit;
+        // one that qwt fits starts at a round number, and we start at the lowest there is
+        const bool fits = plot->axisAutoScale(c->yAxis()), flat = s->data->column(s->y)->highest() == s->data->column(s->y)->lowest();
+        const double step = plot->axisStepSize(c->yAxis()) > 0 ? plot->axisStepSize(c->yAxis()) : plot->axisInterval(c->yAxis()).width() / 2;
+        if (axis->zero == fits) differs("whether zero is on its axis");
+        if (any && !flat && (fits ? start < from - 1e-6 || start - from > step : (from == 0) != (start == 0) || (from < 0) != (start < 0))) differs(QString("axis from %1 not %2").arg(start).arg(from));
+
+        const MarkerSpec *trend = nullptr, *points = nullptr;
+        for (const MarkerSpec &k : spec.markers) {
+            if (k.series != s->id) continue;
+            if (k.kind == MarkerSpec::Segments) trend = &k;
+            if (k.kind == MarkerSpec::Points && k.values) points = &k;
+        }
+        const QwtPlotCurve *had = named(m.uname + " trend");
+        if (!had) had = named(m.uname + " average");
+        if (any && bool(had) != bool(trend)) differs("trend line");
+        const QwtPlotCurve *best = named(m.uname + " Best");
+        if (!best) best = named("Best " + m.uname);
+        if (best && any) for (size_t i=0; i<best->dataSize(); i++) {
+            const double y = best->sample(i).y();
+            if (y == 0) continue;
+            bool found = false;
+            if (points) for (int k : points->samples) found |= std::abs((*s->data->column(s->y))[k] / unit - y) <= std::abs(y) * 1e-6;
+            if (!found) differs(QString("%1 is not marked").arg(y));
+        }
+    }
+    return wrong;
+}
+
 // whole charts, saved and loaded again as a layout does, and drawn
 void testConverted(MainWindow *, Context *context, const DateRange &range, const QStringList &some, Results &results)
 {
@@ -117,9 +230,12 @@ void testConverted(MainWindow *, Context *context, const DateRange &range, const
         chart.setDateRange(range);
         settle(50);
     };
-    int charts = 0, curves = 0, drawn = 0;
-    QStringList without, lost, undated;
-    for (const auto &one : ltmCharts()) {
+    int charts = 0, curves = 0, drawn = 0, compared = 0;
+    QStringList without, lost, undated, otherwise;
+    QSet<QString> done;
+    for (auto one : ltmCharts()) {
+        // it was saved with any number at all when it was not known, and the window says what it is
+        if (one.second.groupBy < LTM_DAY || one.second.groupBy > LTM_ALL) one.second.groupBy = LTM_DAY;
         GenericChartInfo info, info2;
         QList<GenericSeriesInfo> all, all2;
         QList<GenericAxisInfo> axes;
@@ -129,14 +245,16 @@ void testConverted(MainWindow *, Context *context, const DateRange &range, const
         if (UserChart::write(info2, all2, axes) != saved || all.count() != all2.count()) lost << one.second.name;
         charts++;
         curves += all.count();
-        if (one.first != "home-perspectives.xml") continue;
+        if (done.contains(saved)) continue;
+        done << saved;
+        const bool shipped = one.first == "home-perspectives.xml";
 
         UserChart chart(NULL, context, true);
         open(chart, saved);
         for (const ChartEngine::AxisSpec &a : engines(&chart).value(0).scene()->spec().axes) if (!a.vertical && a.kind != ChartEngine::AxisSpec::Date && (a.kind != ChartEngine::AxisSpec::Category || a.categories.value(0).toInt() > 40000)) undated << one.second.name;
-        for (const GenericSeriesInfo &series : (chart.*get(UserChartSeries()))) drawn += series.yseries.count() > 0;
+        if (shipped) for (const GenericSeriesInfo &series : (chart.*get(UserChartSeries()))) drawn += series.yseries.count() > 0;
         const QString name = QString("ltm-%1-").arg(charts, 2, 10, QChar('0'));
-        chart.grab().save(out.filePath(name + "now.png"));
+        if (shipped) chart.grab().save(out.filePath(name + "now.png"));
 
         LTMWindow was(context);
         was.resize(900, 500);
@@ -147,12 +265,16 @@ void testConverted(MainWindow *, Context *context, const DateRange &range, const
         was.setProperty("dateRange", QVariant::fromValue<DateRange>(range));
         was.refreshPlot();
         settle(50);
+        otherwise << drawnOtherwise(was, chart, one.second, compared);
+        if (!shipped) continue;
         was.grab().save(out.filePath(name + "was.png"));
         fprintf(stderr, "CONVERTED %s %s\n", name.toUtf8().constData(), one.second.name.toUtf8().constData());
     }
     results.check("every LTM chart is converted, saved and loaded again", charts > 50 && lost.isEmpty(), QString("%1 charts, %2 curves, lost: %3").arg(charts).arg(curves).arg(lost.join(", ")));
     results.check("and none of their curves is left out", without.isEmpty(), without.join("; "));
     results.check("they have dates along them", undated.isEmpty(), undated.join("; "));
+    for (const QString &what : otherwise) fprintf(stderr, "OTHERWISE %s\n", what.toUtf8().constData());
+    results.check("each curve is drawn as LTM draws it, and what is on top of it", compared > 100 && otherwise.isEmpty(), QString("%1 curves, %2 differ").arg(compared).arg(otherwise.count()));
     results.check("they have something to show", drawn > 20, QString::number(drawn));
 
     // the filter that a curve has of its own, with that of the sidebar and without
@@ -183,9 +305,21 @@ void testConverted(MainWindow *, Context *context, const DateRange &range, const
             dialog.okClicked();
             return series.filter;
         };
+        series.gaps = series.hidden = series.peaks = true;
+        series.trendline = GenericSeriesInfo::Moving;
+        series.highest = 4;
+        series.lowest = 2;
+        series.outliers = 7;
         const QString kept = edit(QString()), changed = edit("filter:Distance > 10"), none = edit("filter:");
         results.check("the filter of a curve is in its dialog", kept == filters[2] && changed == "filter:Distance > 10" && none == "", QStringList({ kept, changed, none }).join(" | "));
+        const auto all = [](const GenericSeriesInfo &s) { return s.gaps && s.hidden && s.peaks && s.trendline == GenericSeriesInfo::Moving && s.highest == 4 && s.lowest == 2 && s.outliers == 7; };
+        GenericChartInfo info2;
+        QList<GenericSeriesInfo> all2;
+        QList<GenericAxisInfo> axes2;
+        UserChart::read(UserChart::write(info, { series }, axes), info2, all2, axes2);
+        results.check("and so is what is on top of it, and it is saved", all(series) && all2.count() == 1 && all(all2[0]));
     }
+    testOnTop(context, results);
     const RideMetric *distance = RideMetricFactory::instance().rideMetric("total_distance");
     for (bool sidebar : { false, true }) {
         context->ishomefiltered = sidebar;

@@ -241,7 +241,10 @@ void ChartScene::setSpec(const ChartSpec &spec, bool animate)
 
     spec_ = spec;
     // a chart that is told the same thing again does not send it to the GPU again, or fade
-    for (SeriesSpec &s : spec_.series) if (const SeriesSpec *was = old.find(s.id)) s.data = keeping(s.data, was->data);
+    for (SeriesSpec &s : spec_.series) {
+        if (const SeriesSpec *was = old.find(s.id)) s.data = keeping(s.data, was->data);
+        else if (s.hidden) hidden_.insert(s.id);
+    }
     isolated_.clear();
     selection_.reset();
     cleared_.reset();
@@ -1250,6 +1253,14 @@ void ChartScene::drawAxis(DrawList &list, const AxisSpec &a) const
     }
 }
 
+double ChartScene::barAside(const SeriesSpec &s) const
+{
+    if (spec_.bars != ChartSpec::Grouped) return 0;
+    int count = 0, index = 0;
+    for (const SeriesSpec &o : spec_.series) if (o.type == SeriesSpec::Bar) { if (o.id == s.id) index = count; count++; }
+    return std::abs(scale(s.xaxis).scale) * 0.8 * ((index + 0.5) / std::max(1, count) - 0.5);
+}
+
 void ChartScene::drawBars(DrawList &list, const SeriesSpec &s, double opacity) const
 {
     const AxisSpec *y = spec_.axis(s.yaxis);
@@ -1412,7 +1423,35 @@ void ChartScene::drawMarker(DrawList &list, const MarkerSpec &m) const
         const Scale sx = scale(x->id), sy = scale(y->id);
         for (const QLineF &l : m.segments) {
             const QPointF a(sx.map(toScale(*x, l.x1())), sy.map(toScale(*y, l.y1()))), b(sx.map(toScale(*x, l.x2())), sy.map(toScale(*y, l.y2())));
-            if (std::isfinite(a.x() + a.y() + b.x() + b.y())) list.push_back(Shape { Shape::Line, a, b, faded(m.color, seen), QColor(), 1, {} });
+            if (std::isfinite(a.x() + a.y() + b.x() + b.y())) list.push_back(Shape { Shape::Line, a, b, faded(m.color, seen), QColor(), m.width * k, {} });
+        }
+    } else if (m.kind == MarkerSpec::Points && s && s->data) {
+        const AxisSpec *x = spec_.axis(s->xaxis), *y = spec_.axis(s->yaxis);
+        if (!x || !y) return;
+        const bool bar = s->type == SeriesSpec::Bar;
+        const Scale sx = scale(x->id), sy = scale(y->id);
+        const Column &ys = *s->data->column(s->y);
+        const QFontMetricsF fm(t.legend);
+        const double r = m.size * k / 2, aside = bar ? barAside(*s) : 0;
+        QVector<QRectF> written;
+        for (int i : m.samples) {
+            if (i < 0 || i >= ys.count()) continue;
+            const QPointF p(sx.map(bar ? i : toScale(*x, (*s->data->column(s->x))[i])) + aside, sy.map(toScale(*y, bar ? barEnds(*s, i, false).to : ys[i])));
+            if (!std::isfinite(p.x() + p.y()) || !plot_.adjusted(-1, -1, 1, 1).contains(p)) continue;
+            list.push_back(Shape { s->symbol == Symbol::Square ? Shape::Rect : Shape::Ellipse, p - QPointF(r, r), p + QPointF(r, r), faded(m.color, seen), QColor(), 1, {} });
+            if (!m.values) continue;
+            // above it, or below where that is beyond the plot
+            AxisSpec as = *y; // with no more decimals than tell it from the others
+            const double large = std::abs(ys[i]);
+            as.decimals = std::min(as.decimals, large >= 100 ? 0 : large >= 10 ? 1 : large >= 1 ? 2 : 3);
+            const QString text = value(as, ys[i]);
+            const double w = fm.horizontalAdvance(text);
+            QRectF at(p.x() - w / 2, p.y() - r - 2 - fm.height(), w, fm.height());
+            if (at.top() < plot_.top()) at.moveTop(p.y() + r + 2);
+            at.moveLeft(std::max(plot_.left(), std::min(at.left(), plot_.right() - w)));
+            if (std::any_of(written.constBegin(), written.constEnd(), [&](const QRectF &o) { return o.intersects(at); })) continue;
+            written << at;
+            list.push_back(Text { text, t.legend, s->color, at.bottomLeft(), Qt::AlignLeft | Qt::AlignBottom, 0, seen });
         }
     } else if (m.kind == MarkerSpec::Corner) {
         const bool right = m.corner & Qt::AlignRight, bottom = m.corner & Qt::AlignBottom;

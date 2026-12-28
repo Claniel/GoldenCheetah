@@ -93,6 +93,7 @@ public:
     Range range(const QString &axis) const; // where it is going to, or is
     Range shown(const QString &axis) const; // where it is now
     double opacity(const QString &series) const;
+    double barAside(const SeriesSpec &s) const; // how far its bars are from the middle of their places
     Stats stats(const QString &series) const;
     QString readout(const QString &series) const; // its value in the legend, or empty. "" is the x axis
     Pick picked() const { return pick_; }   // under the pointer

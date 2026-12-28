@@ -2116,10 +2116,17 @@ A formula takes about 2 us for each activity, and what LTM has around one takes 
 
 - A curve of a metric is as a new one is, with a control for the metric and an axis of times for one that is a time. All others are formulas, grouped by `$group`, which is a setting of the chart.
 - **A curve has a filter of its own** (`filter` of a series), as in LTM. It adds to that of the chart, the page and the sidebar, and can be a search. It is in the dialog of a curve.
-- **An axis can always have zero on it** (`zero`), as those of LTM did. It is in the dialog of an axis.
+- **An axis can always have zero on it** (`zero`), with room above the highest for a label. It is in the dialog of an axis. Those of LTM did, but for the third and the fourth y axis, which were fitted to the data, so W' in "CP History" is.
+- **On top of a curve**, each an option of it in its dialog: a trend line (linear, quadratic, moving average, average), marks on the highest and lowest few with their values, only of peaks and troughs where it says so (as LTM did for a PMC), and on outliers. `GenericChart::onTop()` works them out, with `LTMTrend`, `LTMTrend2` and `LTMOutliers`, and the engine draws them as `MarkerSpec::Segments` and `Points`.
+- **A line can have a gap** where there were zeros (`gaps`), as LTM had for measures, estimates and Banister. A sample with none on either side has no line, so measures that are days apart show only what is on top of them, as in LTM.
+- A curve can be **hidden until it is clicked** in the legend (`hidden`), as LTM saved it.
+- The number a chart was grouped by is not in the settings of the older presets, which have any number at all there. It is the window that knows.
+- All 257 curves that can be told apart by name are compared with what LTM draws: lines, bars, symbols, fill, where the axis starts, trend lines and what is marked.
 - Sticks are bars, and the symbols that a User Chart does not have are circles. Where some bars were stacked, all are.
 - `trend(date, ...)` for a range with both ends no longer goes through the activities, which it did not need.
-- Left to do: labels on the highest and lowest few, trend lines, outliers, smoothing, a baseline, zone shading, events, room above the highest point, and gaps where a measure or an estimate has none.
+- Different: a linear trend and an average are of all there is, where LTM left out the last (its count was the place of the last one), so they move. The moving average is not a period late. A mark whose value would be over another of the same curve has none. "Date" is in the legend, as in any User Chart, with that under the pointer.
+- No chart in the repository has a quadratic trend, outliers, smoothing, a hidden curve or events. A baseline is only set for lines, where it does nothing.
+- Left to do: smoothing, a baseline for bars, zone shading, and seasons, events and today.
 
 #### What a formula gets its values from
 
