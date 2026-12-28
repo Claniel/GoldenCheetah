@@ -1799,6 +1799,22 @@ bool Leaf::isNumber(DataFilterRuntime *df, Leaf *leaf)
     }
 }
 
+bool
+Leaf::choosesPlanned()
+{
+    // the planned of pmc(BikeStress, lts, planned) is not about activities
+    static const QStringList pmc = { "pmc", "lts", "sts", "sb", "rr" };
+    QSet<const Leaf*> series;
+    bool returning = false;
+    visit([&](Leaf *leaf) {
+        if (leaf->type == Leaf::Function && pmc.contains(leaf->function)) for (int i=1; i<leaf->fparms.count(); i++) series << leaf->fparms[i];
+        if (leaf->type != Leaf::Symbol || series.contains(leaf)) return;
+        const QString &name = *(leaf->lvalue.n);
+        returning |= !name.compare("isPlanned", Qt::CaseInsensitive) || !name.compare("Planned", Qt::CaseInsensitive);
+    });
+    return returning;
+}
+
 void
 Leaf::visit(const std::function<void(Leaf*)> &f)
 {
@@ -3627,6 +3643,18 @@ FilterSet DataFilterRuntime::activityFilter(const Context *context) const
     return only ? *only : DataFilter::filtersOf(context);
 }
 
+Specification DataFilterRuntime::activities(const Context *context, const Specification &spec, const DateRange &range) const
+{
+    FilterSet fs = spec.filterSet();
+    fs.addFilters(activityFilter(context));
+
+    Specification returning = spec;
+    returning.setFilterSet(fs);
+    returning.setDateRange(range);
+    returning.setPlanFilter(PlanFilterType::IncludeIfChosen);
+    return returning;
+}
+
 FilterSet DataFilter::filtersOf(const Context *context)
 {
     FilterSet fs;
@@ -3774,6 +3802,7 @@ QStringList DataFilter::parseFilter(Context *context, QString query, QStringList
         // clear current filter list
         filenames.clear();
         rt.begin();
+        const bool chooses = choosesPlanned();
 
         // get all fields...
         foreach(RideItem *item, context->athlete->rideCache->rides()) {
@@ -3781,7 +3810,7 @@ QStringList DataFilter::parseFilter(Context *context, QString query, QStringList
             // evaluate each ride...
             Result result = treeRoot->eval(&rt, treeRoot, Result(0), 0,item, NULL);
             if (result.isNumber && result.number()) {
-                filenames << item->fileName;
+                FilterSet::add(filenames, item, chooses);
             }
         }
         emit results(filenames);
@@ -3801,6 +3830,7 @@ DataFilter::dynamicParse()
         // clear current filter list
         filenames.clear();
         rt.begin();
+        const bool chooses = choosesPlanned();
 
         // get all fields...
         foreach(RideItem *item, context->athlete->rideCache->rides()) {
@@ -3808,7 +3838,7 @@ DataFilter::dynamicParse()
             // evaluate each ride...
             Result result = treeRoot->eval(&rt, treeRoot, Result(0), 0, item, NULL);
             if (result.isNumber && result.number())
-                filenames << item->fileName;
+                FilterSet::add(filenames, item, chooses);
         }
         emit results(filenames);
         if (list) *list = filenames;
@@ -4189,11 +4219,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
 
             if (m == NULL) return Result(0); // no ride then no context
 
-            Specification spec = s;
-            FilterSet fs = spec.filterSet();
-            fs.addFilters(df->activityFilter(m->context));
-            spec.setFilterSet(fs);
-            spec.setDateRange(d);  // current date range selected
+            Specification spec = df->activities(m->context, s, d);
 
             // we get passed a list of metrics that we need to aggregate and return
             // one value for each parameter passed
@@ -4286,10 +4312,11 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
 
             // get a filter list
             QStringList filters;
+            const bool chooses = filter.choosesPlanned();
             foreach(RideItem *ride, m->context->athlete->rideCache->rides()) {
 
                 Result r = filter.evaluate(ride, NULL);
-                if (r.number()) filters << ride->fileName;
+                if (r.number()) FilterSet::add(filters, ride, chooses);
             }
             Specification spec = s;
             spec.addMatches(filters);
@@ -4507,10 +4534,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             // the activities in the range, when there is one
             Specification spec = s;
             if (d != DateRange()) {
-                FilterSet fs = spec.filterSet();
-                fs.addFilters(df->activityFilter(m->context));
-                spec.setFilterSet(fs);
-                spec.setDateRange(d);
+                spec = df->activities(m->context, s, d);
             }
 
             // which sport and date?
@@ -5405,12 +5429,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             } else {
 
                 // vector for a date range
-                FilterSet fs = df->activityFilter(m->context);
-                Specification spec;
-                spec.setFilterSet(fs);
-
-                // date range
-                spec.setDateRange(d);
+                Specification spec = df->activities(m->context, s, d);
                 foreach(RideItem *ride, m->context->athlete->rideCache->rides()) {
 
                     if (!s.pass(ride)) continue; // relies upon the daterange being passed to eval...
@@ -5479,12 +5498,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             } else {
 
                 // vector for a date range
-                FilterSet fs = df->activityFilter(m->context);
-                Specification spec;
-                spec.setFilterSet(fs);
-
-                // date range
-                spec.setDateRange(d);
+                Specification spec = df->activities(m->context, s, d);
                 foreach(RideItem *ride, m->context->athlete->rideCache->rides()) {
 
                     if (!s.pass(ride)) continue; // relies upon the daterange being passed to eval...
@@ -5511,12 +5525,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             } else {
 
                 // vector for a date range
-                FilterSet fs = df->activityFilter(m->context);
-                Specification spec;
-                spec.setFilterSet(fs);
-
-                // date range
-                spec.setDateRange(d);
+                Specification spec = df->activities(m->context, s, d);
                 foreach(RideItem *ride, m->context->athlete->rideCache->rides()) {
 
                     if (!s.pass(ride)) continue; // relies upon the daterange being passed to eval...
@@ -5592,11 +5601,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             for (int i=1; i<leaf->fparms.count(); i++) kinds << *(leaf->fparms[i]->lvalue.n);
             if (kinds.isEmpty()) kinds << "tests" << "weekly";
 
-            Specification spec = s;
-            FilterSet fs = spec.filterSet();
-            fs.addFilters(df->activityFilter(m->context));
-            spec.setFilterSet(fs);
-            spec.setDateRange(d);
+            Specification spec = df->activities(m->context, s, d);
 
             // the best of each week is for one sport, that of the activities if they are all of one
             int nActivities, nRides, nRuns, nSwims;
@@ -5647,11 +5652,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             const RideMetric *metric = RideMetricFactory::instance().rideMetric(symbol);
             if (metric == NULL) return names ? Result(order) : Result(values); // it is no more, like a metric of the user's that was removed
 
-            Specification spec = s;
-            FilterSet fs = spec.filterSet();
-            fs.addFilters(df->activityFilter(m->context));
-            spec.setFilterSet(fs);
-            spec.setDateRange(d);
+            Specification spec = df->activities(m->context, s, d);
 
             // each name has one value, by the rule of the metric
             const bool units = GlobalContext::context()->useMetricUnits;
@@ -5714,11 +5715,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
                 return result(trend.values());
             }
 
-            Specification spec = s;
-            FilterSet fs = spec.filterSet();
-            fs.addFilters(df->activityFilter(m->context));
-            spec.setFilterSet(fs);
-            spec.setDateRange(d);
+            Specification spec = df->activities(m->context, s, d);
 
             QVector<RideItem*> rides;
             foreach (RideItem *ride, m->context->athlete->rideCache->rides()) {
@@ -5770,10 +5767,8 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
             Result durations(0); // for aggregating
             if (wantstrings) returning.isNumber=false;
 
-            FilterSet fs;
-            if (m) fs = df->activityFilter(m->context);
             Specification spec;
-            spec.setFilterSet(fs);
+            if (m) spec = df->activities(m->context, s, d);
 
             // date range can be controlled, if no date range is set then we just
             // use the currently selected date range, otherwise start - today or start - stop
@@ -5867,9 +5862,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
 
             if (m == NULL) return returning; // no ride then no context
 
-            FilterSet fs = df->activityFilter(m->context);
-            Specification spec;
-            spec.setFilterSet(fs);
+            Specification spec = df->activities(m->context, s, d);
 
             // date range can be controlled, if no date range is set then we just
             // use the currently selected date range if valid, otherwise current activity
@@ -6018,11 +6011,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
 
             if (m == NULL) return Result(0); // no ride then no context
 
-            FilterSet fs = df->activityFilter(m->context);
-            Specification spec;
-            spec.setFilterSet(fs);
-
-            spec.setDateRange(d); // fallback to daterange selected
+            Specification spec = df->activities(m->context, s, d);
 
             // group number
             QString group_symbol = *(leaf->fparms[0]->lvalue.s);
@@ -6072,10 +6061,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
                 duration = eval(df, leaf->fparms[1],x, it, m, p, c, s, d).number();
             }
 
-            Specification spec = s; // which has what activities() leaves
-            FilterSet fs = spec.filterSet();
-            fs.addFilters(df->activityFilter(m->context));
-            spec.setFilterSet(fs);
+            Specification spec = df->activities(m->context, s, d);
 
             // date range can be controlled, if no date range is set then we just
             // use the currently selected date range, otherwise start - today or start - stop
@@ -7977,11 +7963,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
                         // Trends view: sport from included activities
                         int nActivities, nRides, nRuns, nSwims;
                         QString sport;
-                        Specification spec = s;
-                        FilterSet fs = spec.filterSet();
-                        fs.addFilters(df->activityFilter(m->context));
-                        spec.setFilterSet(fs);
-                        spec.setDateRange(d);
+                        Specification spec = df->activities(m->context, s, d);
                         m->context->athlete->rideCache->getRideTypeCounts(spec, nActivities, nRides, nRuns, nSwims, sport);
                         if (sport.isEmpty()) sport = "Bike"; // default to Bike estimates for backward compatibility
 
@@ -8443,11 +8425,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
                         } else {
 
                             // date range
-                            FilterSet fs = df->activityFilter(m->context);
-                            Specification spec;
-                            spec.setFilterSet(fs);
-
-                            spec.setDateRange(d); // fallback to daterange selected
+                            Specification spec = df->activities(m->context, s, d);
 
                             // loop through rides for daterange
                             int count=0;
@@ -8496,11 +8474,7 @@ Result Leaf::eval(DataFilterRuntime *df, Leaf *leaf, const Result &x, long it, R
 
                         } else {
 
-                            Specification spec = s;
-                            FilterSet fs = spec.filterSet();
-                            fs.addFilters(df->activityFilter(m->context));
-                            spec.setFilterSet(fs);
-                            spec.setDateRange(d); // fallback to daterange selected
+                            Specification spec = df->activities(m->context, s, d);
 
                             // for a date range
                             if (wantuser) {
